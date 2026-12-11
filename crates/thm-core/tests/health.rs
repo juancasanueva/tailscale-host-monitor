@@ -8,7 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thm_core::clock::format_iso8601;
 use thm_core::config::MuteSet;
 use thm_core::health::{
-    active_issues, container_detail, container_rows, container_state, container_warning_id, describe_problems,
+    active_issues, active_issues_with, describe_problems_with, notification_for_with, partial_row_with,
+    summarize_host_with, summary_for_snapshot_with, Transition, RECOVERED_BODY, container_detail, container_rows, container_state, container_warning_id, describe_problems,
     fleet_worst, format_bytes, format_uptime, host_rows, indicator_level, key_expiry_info, level_for,
     notification_for, partial_row, plain, summarize_host, summary_for_snapshot, tailnet_issue, tailnet_rows, to_fixed,
     transition_title, display_metric_detail, HealthRow, HostContext, HostNotification, Issue, Level, NotificationDedupe, TailnetScan,
@@ -849,4 +850,104 @@ fn partial_row_is_a_warn_row_with_the_reason_hidden_in_privacy_mode() {
     assert_eq!(row.detail, "ssh alpha timed out; workloads may be incomplete");
     assert_eq!(display_metric_detail(&row, false), "ssh alpha timed out; workloads may be incomplete");
     assert_eq!(display_metric_detail(&row, true), "Workloads may be incomplete");
+}
+
+// ---- partial telemetry across consecutive snapshots ----
+
+#[test]
+fn a_single_partial_snapshot_after_a_complete_one_is_an_info_row_not_a_warning() {
+    let none = MuteSet::default();
+    let online = device(true);
+    let ok = healthy();
+    let p = partial(healthy());
+    assert_eq!(summarize_host_with(&ctx(Some(&online), Some(&p), &none), Some(&ok)), Level::Pass);
+    assert_eq!(summary_for_snapshot_with(Some(&p), Some(&ok), "alpha", &none), Level::Pass);
+    assert!(active_issues_with(&ctx(Some(&online), Some(&p), &none), Some(&ok), false).is_empty());
+    assert_eq!(describe_problems_with(Some(&p), Some(&ok), "alpha", &none, false), "");
+    let row = partial_row_with(&p, Some(&ok)).expect("the partial row is still shown");
+    assert_eq!((row.id.as_str(), row.level), ("partial-telemetry", Level::Idle));
+    assert_eq!(row.detail, "ssh alpha timed out; workloads may be incomplete");
+    assert_eq!(partial_row_with(&ok, Some(&p)), None);
+    // A previous snapshot that failed outright is not partial either.
+    let errored = snap(None, vec![], "ssh: timeout");
+    assert_eq!(summarize_host_with(&ctx(Some(&online), Some(&p), &none), Some(&errored)), Level::Pass);
+}
+
+#[test]
+fn two_consecutive_partial_snapshots_warn_unless_muted() {
+    let none = MuteSet::default();
+    let muted = mutes(&[("alpha", "partial-telemetry")]);
+    let online = device(true);
+    let p = partial(healthy());
+    assert_eq!(summarize_host_with(&ctx(Some(&online), Some(&p), &none), Some(&p)), Level::Warn);
+    assert_eq!(summary_for_snapshot_with(Some(&p), Some(&p), "alpha", &none), Level::Warn);
+    assert_eq!(
+        active_issues_with(&ctx(Some(&online), Some(&p), &none), Some(&p), true),
+        vec![issue("partial-telemetry", Level::Warn, "Partial telemetry")]
+    );
+    assert_eq!(describe_problems_with(Some(&p), Some(&p), "alpha", &none, false), "Partial telemetry");
+    assert_eq!(partial_row_with(&p, Some(&p)).expect("row").level, Level::Warn);
+    assert_eq!(summarize_host_with(&ctx(Some(&online), Some(&p), &muted), Some(&p)), Level::Pass);
+    assert!(active_issues_with(&ctx(Some(&online), Some(&p), &muted), Some(&p), false).is_empty());
+    // A real failure still wins whatever came before.
+    let hot = partial(hot_disk());
+    assert_eq!(summarize_host_with(&ctx(Some(&online), Some(&hot), &none), Some(&healthy())), Level::Fail);
+}
+
+#[test]
+fn a_partial_snapshot_without_a_previous_one_warns_as_before() {
+    let none = MuteSet::default();
+    let online = device(true);
+    let p = partial(healthy());
+    assert_eq!(summarize_host_with(&ctx(Some(&online), Some(&p), &none), None), Level::Warn);
+    assert_eq!(summarize_host(&ctx(Some(&online), Some(&p), &none)), Level::Warn);
+    assert_eq!(summary_for_snapshot_with(Some(&p), None, "alpha", &none), Level::Warn);
+    assert_eq!(partial_row_with(&p, None), partial_row(&p));
+    assert_eq!(
+        active_issues_with(&ctx(Some(&online), Some(&p), &none), None, false),
+        active_issues(&ctx(Some(&online), Some(&p), &none), false)
+    );
+}
+
+fn note(before_previous: Option<&ServerSnapshot>, previous: &ServerSnapshot, next: &ServerSnapshot) -> Option<HostNotification> {
+    let transition = Transition { before_previous, previous: Some(previous), next };
+    notification_for_with("alpha", "Alpha", transition, true, &MuteSet::default(), false)
+}
+
+#[test]
+fn intermittent_partial_telemetry_never_flaps_notifications() {
+    let ok = healthy();
+    let p = partial(healthy());
+    // complete → partial → complete: silent both ways.
+    assert_eq!(note(Some(&ok), &ok, &p), None);
+    assert_eq!(note(Some(&ok), &p, &ok), None);
+    // A second partial in a row warns once; a third repeats nothing.
+    assert_eq!(
+        note(Some(&ok), &p, &p),
+        Some(HostNotification { title: "Server warning · Alpha".into(), body: "Partial telemetry".into(), critical: false, state: Level::Warn })
+    );
+    assert_eq!(note(Some(&p), &p, &p), None);
+    // Sustained partial telemetry that clears recovers.
+    assert_eq!(
+        note(Some(&p), &p, &ok),
+        Some(HostNotification { title: "Server recovered · Alpha".into(), body: RECOVERED_BODY.into(), critical: false, state: Level::Pass })
+    );
+    // Real problems still notify whatever the partial history.
+    let hot = partial(hot_disk());
+    assert_eq!(note(Some(&ok), &ok, &hot).expect("alert").title, "Server alert · Alpha");
+}
+
+#[test]
+fn notification_for_with_keeps_the_gates_of_notification_for() {
+    let ok = healthy();
+    let hot = hot_disk();
+    let none = MuteSet::default();
+    let host_muted = MuteSet { hosts: vec!["alpha".into()], ..MuteSet::default() };
+    let gate = |previous: Option<&ServerSnapshot>, sweep_done: bool, mutes: &MuteSet| {
+        notification_for_with("alpha", "Alpha", Transition { before_previous: None, previous, next: &hot }, sweep_done, mutes, false)
+    };
+    assert_eq!(gate(Some(&ok), false, &none), None);
+    assert_eq!(gate(None, true, &none), None);
+    assert_eq!(gate(Some(&ok), true, &host_muted), None);
+    assert_eq!(gate(Some(&ok), true, &none), notification_for("alpha", "Alpha", Some(&ok), &hot, true, &none, false));
 }

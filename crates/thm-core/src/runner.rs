@@ -18,10 +18,15 @@
 //! ControlPersist master, or a concurrent spawn that inherited the
 //! descriptor) keeps a write end open.
 //!
+//! If the reaper thread cannot be started, the stuck child is parked in a
+//! backlog instead ([`backlogged_children`] counts them): every later run
+//! retries the backlog and the next reaper that starts takes it over, so
+//! the caller never blocks on a stuck child. A child the reaper cannot poll
+//! (`try_wait` fails) is waited for on the reaper thread
+//! ([`reap_wait_fallbacks`]).
+//!
 //! Every entry point blocks for up to the timeout plus graces: call it from
-//! a background thread, never the UI thread. That is also what makes the
-//! last-resort reaping fallback (a blocking `wait()` on the calling thread
-//! when the reaper thread cannot be started) acceptable.
+//! a background thread, never the UI thread.
 
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
@@ -55,9 +60,13 @@ const REAPER_TICK: Duration = Duration::from_millis(250);
 static STUCK_CHILDREN: AtomicUsize = AtomicUsize::new(0);
 static UNVERIFIED_GROUP_SKIPS: AtomicUsize = AtomicUsize::new(0);
 static REAPER_SPAWNS: AtomicUsize = AtomicUsize::new(0);
+static BACKLOGGED_CHILDREN: AtomicUsize = AtomicUsize::new(0);
+static REAP_WAIT_FALLBACKS: AtomicUsize = AtomicUsize::new(0);
 /// Sender to the shared reaper thread; `None` until first needed, or after
 /// the thread could not be started (the next hand-off retries).
 static REAPER: Mutex<Option<mpsc::Sender<Child>>> = Mutex::new(None);
+/// Stuck children parked while no reaper thread could be started.
+static REAPER_BACKLOG: Mutex<Vec<Child>> = Mutex::new(Vec::new());
 
 /// Children that were still unreaped after their kill grace (stuck in an
 /// uninterruptible wait) and were handed to the shared reaper, since start.
@@ -71,6 +80,19 @@ pub fn stuck_children() -> usize {
 /// alive.
 pub fn unverified_group_skips() -> usize {
     UNVERIFIED_GROUP_SKIPS.load(Ordering::SeqCst)
+}
+
+/// Stuck children parked in the backlog because no reaper thread could be
+/// started, since start. Each is retried on every later run and moves to
+/// the reaper once one starts.
+pub fn backlogged_children() -> usize {
+    BACKLOGGED_CHILDREN.load(Ordering::SeqCst)
+}
+
+/// Children whose non-blocking reap failed in the reaper thread and were
+/// waited for (blocking, on that thread) instead, since start.
+pub fn reap_wait_fallbacks() -> usize {
+    REAP_WAIT_FALLBACKS.load(Ordering::SeqCst)
 }
 
 /// Text collected under a byte budget.
@@ -185,6 +207,7 @@ fn run_bounded_probed(
     limits: &RunLimits,
     probe: MembershipProbe,
 ) -> io::Result<BoundedRun> {
+    retry_backlog(&REAPER_BACKLOG);
     let (stdout_ours, stdout_child) = output_channel()?;
     let (stderr_ours, stderr_child) = output_channel()?;
     let mut child = {
@@ -474,27 +497,61 @@ fn finish_reaping(mut child: Child, status: Option<ExitStatus>) -> Option<ExitSt
 }
 
 /// Count a stuck child and pass it to the shared reaper thread, starting it
-/// on first use. If the thread cannot be started (or has gone), block in
-/// `wait()` on the calling thread instead: callers are background threads
-/// (see the module docs), and a child is never left unreaped.
+/// on first use. If no reaper thread can be started (or the running one has
+/// gone and a new one cannot start), the child is parked in the backlog
+/// instead: the caller never blocks on it. Parked children are retried on
+/// every later run and handed to the next reaper that starts.
 fn hand_to_reaper(child: Child) {
     STUCK_CHILDREN.fetch_add(1, Ordering::SeqCst);
-    let mut slot = REAPER.lock().unwrap_or_else(PoisonError::into_inner);
-    if slot.is_none() {
-        *slot = spawn_reaper().ok();
-    }
-    let mut child = match slot.as_ref() {
-        Some(reaper) => match reaper.send(child) {
-            Ok(()) => return,
-            Err(mpsc::SendError(child)) => {
-                *slot = None;
-                child
+    let mut slot = lock(&REAPER);
+    hand_off(child, &mut slot, spawn_reaper, &REAPER_BACKLOG);
+}
+
+/// [`hand_to_reaper`] with the reaper slot, its starter, and the backlog
+/// injected (tests).
+fn hand_off(
+    child: Child,
+    slot: &mut Option<mpsc::Sender<Child>>,
+    spawn: impl Fn() -> io::Result<mpsc::Sender<Child>>,
+    backlog: &Mutex<Vec<Child>>,
+) {
+    let mut child = child;
+    // The running reaper, then (if it had gone) one fresh start.
+    for _ in 0..2 {
+        let reaper = match slot.take() {
+            Some(reaper) => reaper,
+            None => match spawn() {
+                Ok(reaper) => {
+                    adopt_backlog(&reaper, backlog);
+                    reaper
+                }
+                Err(_) => break,
+            },
+        };
+        match reaper.send(child) {
+            Ok(()) => {
+                *slot = Some(reaper);
+                return;
             }
-        },
-        None => child,
-    };
-    drop(slot);
-    let _ = child.wait();
+            Err(mpsc::SendError(back)) => child = back,
+        }
+    }
+    BACKLOGGED_CHILDREN.fetch_add(1, Ordering::SeqCst);
+    lock(backlog).push(child);
+}
+
+/// Move every parked child to a reaper that just started.
+fn adopt_backlog(reaper: &mpsc::Sender<Child>, backlog: &Mutex<Vec<Child>>) {
+    let parked = std::mem::take(&mut *lock(backlog));
+    for child in parked {
+        if let Err(mpsc::SendError(child)) = reaper.send(child) {
+            lock(backlog).push(child);
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn spawn_reaper() -> io::Result<mpsc::Sender<Child>> {
@@ -529,8 +586,46 @@ fn reap_forever(rx: mpsc::Receiver<Child>) {
             }
         };
         stuck.extend(next);
-        stuck.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        reap_pass(&mut stuck);
     }
+}
+
+/// What the reaper needs from a child (a trait so tests can fake failures).
+trait Reapable {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
+    fn wait(&mut self) -> io::Result<ExitStatus>;
+}
+
+impl Reapable for Child {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        Child::try_wait(self)
+    }
+
+    fn wait(&mut self) -> io::Result<ExitStatus> {
+        Child::wait(self)
+    }
+}
+
+/// One reaper poll: keep the children that are still running. One whose
+/// `try_wait` fails is waited for here (blocking: this thread exists for
+/// exactly that) and counted in [`reap_wait_fallbacks`], never dropped
+/// unreaped.
+fn reap_pass<C: Reapable>(stuck: &mut Vec<C>) {
+    stuck.retain_mut(|child| match child.try_wait() {
+        Ok(None) => true,
+        Ok(Some(_)) => false,
+        Err(_) => {
+            REAP_WAIT_FALLBACKS.fetch_add(1, Ordering::SeqCst);
+            let _ = child.wait();
+            false
+        }
+    });
+}
+
+/// Reap the parked children that have exited; the rest (still running, or
+/// whose `try_wait` fails) stay parked for the next run or reaper.
+fn retry_backlog(backlog: &Mutex<Vec<Child>>) {
+    lock(backlog).retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
 }
 
 /// Reap a killed child, waiting at most `grace`.
@@ -750,6 +845,111 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         assert!(pids.iter().all(|pid| gone(pid)), "a handed-off child stayed a zombie");
+    }
+
+    /// No process at all, not even a zombie, under `pid`.
+    fn gone(pid: &str) -> bool {
+        !Command::new("/bin/ps").args(["-p", pid]).stdout(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+
+    fn eventually_gone(pid: &str) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until && !gone(pid) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        gone(pid)
+    }
+
+    /// A child whose `try_wait` always fails; records whether it was waited for.
+    struct FailingChild {
+        waited: Arc<AtomicBool>,
+    }
+
+    impl Reapable for FailingChild {
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            Err(io::Error::other("waitpid failed"))
+        }
+
+        fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.waited.store(true, Ordering::SeqCst);
+            Err(io::Error::other("waitpid failed"))
+        }
+    }
+
+    #[test]
+    fn a_child_whose_try_wait_fails_is_still_waited_for_and_counted() {
+        let before = reap_wait_fallbacks();
+        let waited = Arc::new(AtomicBool::new(false));
+        let mut stuck = vec![FailingChild { waited: Arc::clone(&waited) }];
+        reap_pass(&mut stuck);
+        assert!(waited.load(Ordering::SeqCst), "the failing child was dropped unwaited");
+        assert!(stuck.is_empty(), "the failing child was kept for another poll");
+        assert!(reap_wait_fallbacks() > before, "the blocking wait was not counted");
+    }
+
+    fn no_thread() -> io::Result<mpsc::Sender<Child>> {
+        Err(io::Error::other("cannot start a thread"))
+    }
+
+    #[test]
+    fn without_a_reaper_thread_a_stuck_child_is_parked_not_waited_for() {
+        let before = backlogged_children();
+        let backlog = Mutex::new(Vec::new());
+        let mut slot = None;
+        let child = Command::new("/bin/sleep").arg("2").process_group(0).spawn().expect("spawn sleep");
+        let pid = child.id().to_string();
+        let started = Instant::now();
+        hand_off(child, &mut slot, no_thread, &backlog);
+        let elapsed = started.elapsed();
+        let parked = backlog.lock().unwrap().len();
+        let _ = signal("-KILL", &pid);
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until && !backlog.lock().unwrap().is_empty() {
+            retry_backlog(&backlog);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(elapsed < Duration::from_millis(500), "the caller blocked for {elapsed:?}");
+        assert_eq!(parked, 1, "the child was not parked");
+        assert!(backlogged_children() > before, "the parked child was not counted");
+        assert!(slot.is_none());
+        assert!(backlog.lock().unwrap().is_empty(), "a reaped child stayed in the backlog");
+        assert!(gone(&pid), "the parked child stayed a zombie");
+    }
+
+    #[test]
+    fn the_next_reaper_that_starts_takes_over_the_backlog() {
+        let backlog = Mutex::new(Vec::new());
+        let mut slot = None;
+        let parked = Command::new("/bin/sleep").arg("30").process_group(0).spawn().expect("spawn sleep");
+        let next = Command::new("/bin/sleep").arg("30").process_group(0).spawn().expect("spawn sleep");
+        let pids = [parked.id(), next.id()];
+        hand_off(parked, &mut slot, no_thread, &backlog);
+        let (tx, rx) = mpsc::channel();
+        hand_off(next, &mut slot, move || Ok(tx.clone()), &backlog);
+        let mut received: Vec<Child> = rx.try_iter().collect();
+        let received_pids: Vec<u32> = received.iter().map(Child::id).collect();
+        let left = backlog.lock().unwrap().len();
+        for child in received.iter_mut().chain(backlog.lock().unwrap().iter_mut()) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(received_pids, pids, "the reaper did not get the backlog and the new child");
+        assert_eq!(left, 0, "the backlog was not emptied");
+        assert!(slot.is_some(), "the started reaper was not kept");
+    }
+
+    #[test]
+    fn every_run_retries_the_parked_children() {
+        let mut child = Command::new("/bin/sleep").arg("30").process_group(0).spawn().expect("spawn sleep");
+        let pid = child.id();
+        let _ = child.kill();
+        thread::sleep(Duration::from_millis(100));
+        REAPER_BACKLOG.lock().unwrap_or_else(PoisonError::into_inner).push(child);
+        let run = run_bounded(Path::new("/bin/sh"), &["-c", "true"], Duration::from_secs(5), 64, 64).expect("spawn sh");
+        assert!(run.success());
+        let still_parked = REAPER_BACKLOG.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|c| c.id() == pid);
+        assert!(!still_parked, "the run did not retry the backlog");
+        assert!(eventually_gone(&pid.to_string()), "the parked child stayed a zombie");
     }
 
     #[test]

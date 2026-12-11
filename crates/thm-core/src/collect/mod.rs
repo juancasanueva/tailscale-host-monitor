@@ -35,10 +35,20 @@ const SSH_INSTALL_HINT: &str = "Install an OpenSSH client to collect host metric
 /// One read-only remote script per refresh (the reference script, plus a `t`
 /// helper that bounds every container/VM probe with `timeout -k 2 5`, or
 /// `timeout 5` where `-k` is unsupported, when the host has a working
-/// `timeout`). A probe cut off by that timeout (exit 124 or 137) prints
-/// `@@TIMEOUT <probe>@@` (`docker`, `podman`, `kvm`, `qm`, `pct`) on the
-/// script's real stdout (fd 3, so it also escapes `$(...)` and pipes), and
-/// its `sudo -n` retry is skipped so a hung probe never costs two timeouts.
+/// `timeout`). A probe cut off by that timeout prints `@@TIMEOUT <probe>@@`
+/// (`docker`, `podman`, `kvm`, `qm`, `pct`) on the script's real stdout
+/// (fd 3, so it also escapes `$(...)` and pipes), and its `sudo -n` retry
+/// is skipped so a hung probe never costs two timeouts. Cut-off statuses
+/// count only when `t` applied a timeout: 124 (GNU `timeout`), 137 (the
+/// `-k` SIGKILL), and 143 (busybox `timeout`, whose SIGTERM the shell sees
+/// directly). A probe that was OOM-killed (137) or terminated by someone
+/// else (143) inside that window is labelled a timeout too; both are
+/// accepted, since the probe produced no usable answer either way.
+///
+/// The script is plain POSIX `sh`, robust under dash (`pipefail` only where
+/// supported) and without filename globs, but sshd hands the remote command
+/// to the user's login shell (zsh, fish, ...), so it is always sent through
+/// [`remote_command`] to run under `sh`.
 ///
 /// Collects kernel telemetry (/proc/loadavg, /proc/uptime, /proc/stat,
 /// /proc/meminfo, /proc/net/dev, hwmon/thermal, failed systemd units),
@@ -48,6 +58,18 @@ const SSH_INSTALL_HINT: &str = "Install an OpenSSH client to collect host metric
 /// `inspect` / `domstats` stay narrow so environment variables and domain XML
 /// never leave the host.
 pub const REMOTE_SCRIPT: &str = include_str!("../remote_script.sh");
+
+/// The remote command sent after the host: [`REMOTE_SCRIPT`] as one
+/// single-quoted `sh -c` argument, so the login shell only parses a quoted
+/// word and the script itself always runs under POSIX `sh`.
+pub fn remote_command() -> String {
+    format!("sh -c {}", sh_single_quote(REMOTE_SCRIPT))
+}
+
+/// `text` as one single-quoted shell word (`'` becomes `'\''`).
+fn sh_single_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
 
 /// `ssh` argv for a host. `--` terminates options so a discovered or
 /// configured host can never be parsed as an ssh option.
@@ -84,8 +106,9 @@ pub fn run_ssh_with_limits(program: &Path, ssh_host: &str, limits: &RunLimits) -
 /// vitals arrived (the output is kept, but the workloads may be incomplete).
 fn run_ssh_inner(program: &Path, ssh_host: &str, limits: &RunLimits) -> (SshOutput, bool) {
     let argv = ssh_command_for_host(ssh_host);
+    let remote = remote_command();
     let mut args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
-    args.push(REMOTE_SCRIPT);
+    args.push(&remote);
     let failed = |error: String| (SshOutput { stdout: String::new(), error }, false);
 
     let run = match run_bounded_with(program, &args, limits) {

@@ -1,5 +1,5 @@
 
-set -o pipefail 2>/dev/null || true
+(set -o pipefail) 2>/dev/null && set -o pipefail
 echo "@@HOST@@"
 hostname
 nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1
@@ -13,7 +13,8 @@ printf 'KERNEL=%s
 printf 'OS=%s
 ' "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | head -n 1 | tr -d '"')"
 TEMP_RAW=""
-for hw in /sys/class/hwmon/hwmon*; do
+for hw in $(ls /sys/class/hwmon 2>/dev/null); do
+  hw="/sys/class/hwmon/$hw"
   [ -r "$hw/name" ] && [ -r "$hw/temp1_input" ] || continue
   case "$(cat "$hw/name" 2>/dev/null)" in
     k10temp|coretemp|zenpower|cpu_thermal|x86_pkg_temp|soc_thermal|acpitz)
@@ -40,7 +41,8 @@ DF_ARGS="-B1 --output=source,fstype,target,size,used,avail -x tmpfs -x devtmpfs 
 echo "@@NET@@"
 tail -n +3 /proc/net/dev 2>/dev/null || true
 exec 3>&1
-late() { [ "$1" -eq 124 ] || [ "$1" -eq 137 ]; }
+T_LIMITED=""
+late() { [ -n "$T_LIMITED" ] && { [ "$1" -eq 124 ] || [ "$1" -eq 137 ] || [ "$1" -eq 143 ]; }; }
 t_name() {
   [ "$1" = sudo ] && shift
   [ "$1" = -n ] && shift
@@ -53,8 +55,10 @@ t_mark() {
   return "$t_status"
 }
 if command -v timeout >/dev/null 2>&1 && timeout -k 2 5 true >/dev/null 2>&1; then
+  T_LIMITED=1
   t() { timeout -k 2 5 "$@" 3>&-; t_mark $? "$@"; }
 elif command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then
+  T_LIMITED=1
   t() { timeout 5 "$@" 3>&-; t_mark $? "$@"; }
 else
   t() { "$@" 3>&-; }

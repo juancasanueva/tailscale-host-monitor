@@ -528,9 +528,26 @@ pub fn container_rows(containers: &[ContainerMetrics]) -> Vec<HealthRow> {
 
 /// The `partial-telemetry` warn row for a snapshot whose workload probes
 /// were cut off; detail is [`ServerSnapshot::partial`]. `None` when complete.
+/// Judged without history: [`partial_row_with`] with no previous snapshot.
 pub fn partial_row(snapshot: &ServerSnapshot) -> Option<HealthRow> {
+    partial_row_with(snapshot, None)
+}
+
+/// The `partial-telemetry` row given the host's previous snapshot: warn
+/// only when partial telemetry is sustained (see [`partial_warns`]),
+/// otherwise a calm `idle` information row with the same detail, so one
+/// intermittent cut-off never flips the host between pass and warn.
+pub fn partial_row_with(snapshot: &ServerSnapshot, previous: Option<&ServerSnapshot>) -> Option<HealthRow> {
     let reason = snapshot.partial.as_deref()?;
-    Some(HealthRow::new(ID_PARTIAL_TELEMETRY, LABEL_PARTIAL_TELEMETRY, Level::Warn, reason, 0.0))
+    let level = if partial_warns(snapshot, previous) { Level::Warn } else { Level::Idle };
+    Some(HealthRow::new(ID_PARTIAL_TELEMETRY, LABEL_PARTIAL_TELEMETRY, level, reason, 0.0))
+}
+
+/// Partial telemetry warns when `snapshot` is partial and so was the host's
+/// previous snapshot (two in a row), or when there is no previous snapshot
+/// to compare with.
+pub fn partial_warns(snapshot: &ServerSnapshot, previous: Option<&ServerSnapshot>) -> bool {
+    snapshot.partial.is_some() && previous.is_none_or(|p| p.partial.is_some())
 }
 
 // ---- privacy display ----
@@ -631,7 +648,15 @@ impl HostContext<'_> {
 /// is muted (then worst so far without vitals). No snapshot → unknown (worst
 /// if `no-telemetry` muted). Then the first unmuted failing host metric row
 /// or workload fails; any warn, or an unmuted `partial-telemetry`, → warn.
+///
+/// Judged without history: [`summarize_host_with`] with no previous snapshot.
 pub fn summarize_host(ctx: &HostContext) -> Level {
+    summarize_host_with(ctx, None)
+}
+
+/// [`summarize_host`] given the host's snapshot before `ctx.snapshot`:
+/// partial telemetry only warns per [`partial_warns`].
+pub fn summarize_host_with(ctx: &HostContext, previous: Option<&ServerSnapshot>) -> Level {
     if ctx.mutes.is_host_muted(ctx.host) {
         return Level::Pass;
     }
@@ -666,14 +691,20 @@ pub fn summarize_host(ctx: &HostContext) -> Level {
     let Some(snapshot) = ctx.snapshot else {
         return if ctx.muted(ID_NO_TELEMETRY) { worst } else { Level::Unknown };
     };
-    judge_snapshot(snapshot, ctx.host, ctx.mutes, worst)
+    judge_snapshot(snapshot, previous, ctx.host, ctx.mutes, worst)
 }
 
 /// Unmuted host metric rows, workloads, then partial telemetry: first fail
 /// wins, any warn → warn.
-fn judge_snapshot(snapshot: &ServerSnapshot, host: &str, mutes: &MuteSet, mut worst: Level) -> Level {
+fn judge_snapshot(
+    snapshot: &ServerSnapshot,
+    previous: Option<&ServerSnapshot>,
+    host: &str,
+    mutes: &MuteSet,
+    mut worst: Level,
+) -> Level {
     let mut rows = snapshot.host.as_ref().map(|info| host_rows(info, None, 0.0)).unwrap_or_default();
-    rows.extend(partial_row(snapshot));
+    rows.extend(partial_row_with(snapshot, previous));
     let states = rows
         .iter()
         .filter(|row| !mutes.is_muted(host, &row.id))
@@ -710,7 +741,15 @@ pub struct Issue {
 
 /// `activeIssuesFor`: the unmuted problems behind [`summarize_host`], in
 /// the same order, with display labels (`privacy` masks names).
+///
+/// Judged without history: [`active_issues_with`] with no previous snapshot.
 pub fn active_issues(ctx: &HostContext, privacy: bool) -> Vec<Issue> {
+    active_issues_with(ctx, None, privacy)
+}
+
+/// [`active_issues`] given the host's snapshot before `ctx.snapshot`, in
+/// step with [`summarize_host_with`].
+pub fn active_issues_with(ctx: &HostContext, previous: Option<&ServerSnapshot>, privacy: bool) -> Vec<Issue> {
     let mut issues = Vec::new();
     let mut push = |id: &str, state: Level, label: String| {
         issues.push(Issue { host: ctx.host.to_owned(), id: id.to_owned(), state, label });
@@ -778,7 +817,7 @@ pub fn active_issues(ctx: &HostContext, privacy: bool) -> Vec<Issue> {
             push(&id, state, format!("{} ({why})", display_container_name(c, index, privacy)));
         }
     }
-    if snapshot.partial.is_some() && !ctx.muted(ID_PARTIAL_TELEMETRY) {
+    if partial_warns(snapshot, previous) && !ctx.muted(ID_PARTIAL_TELEMETRY) {
         push(ID_PARTIAL_TELEMETRY, Level::Warn, LABEL_PARTIAL_TELEMETRY.into());
     }
     issues
@@ -824,17 +863,40 @@ pub fn indicator_level(sweep_done: bool, summary: Level) -> Level {
 
 /// `summaryForSnapshot`: judge one snapshot on its own (used for transitions).
 pub fn summary_for_snapshot(snapshot: Option<&ServerSnapshot>, host: &str, mutes: &MuteSet) -> Level {
+    summary_for_snapshot_with(snapshot, None, host, mutes)
+}
+
+/// [`summary_for_snapshot`] given the snapshot before it: partial telemetry
+/// only warns per [`partial_warns`].
+pub fn summary_for_snapshot_with(
+    snapshot: Option<&ServerSnapshot>,
+    previous: Option<&ServerSnapshot>,
+    host: &str,
+    mutes: &MuteSet,
+) -> Level {
     let Some(snapshot) = snapshot else {
         return if mutes.is_muted(host, ID_NO_TELEMETRY) { Level::Pass } else { Level::Unknown };
     };
     if !snapshot.error.is_empty() {
         return if mutes.is_muted(host, ID_SSH_ERROR) { Level::Pass } else { Level::Fail };
     }
-    judge_snapshot(snapshot, host, mutes, Level::Pass)
+    judge_snapshot(snapshot, previous, host, mutes, Level::Pass)
 }
 
 /// `describeProblems`: up to four unmuted problems, comma separated.
 pub fn describe_problems(snapshot: Option<&ServerSnapshot>, host: &str, mutes: &MuteSet, privacy: bool) -> String {
+    describe_problems_with(snapshot, None, host, mutes, privacy)
+}
+
+/// [`describe_problems`] given the snapshot before it, in step with
+/// [`summary_for_snapshot_with`].
+pub fn describe_problems_with(
+    snapshot: Option<&ServerSnapshot>,
+    previous: Option<&ServerSnapshot>,
+    host: &str,
+    mutes: &MuteSet,
+    privacy: bool,
+) -> String {
     let Some(snapshot) = snapshot else { return String::new() };
     let mut problems = Vec::new();
     let rows = snapshot.host.as_ref().map(|info| host_rows(info, None, 0.0)).unwrap_or_default();
@@ -857,7 +919,7 @@ pub fn describe_problems(snapshot: Option<&ServerSnapshot>, host: &str, mutes: &
             problems.push(format!("{}: {why}", display_container_name(c, index, privacy)));
         }
     }
-    if snapshot.partial.is_some() && !mutes.is_muted(host, ID_PARTIAL_TELEMETRY) {
+    if partial_warns(snapshot, previous) && !mutes.is_muted(host, ID_PARTIAL_TELEMETRY) {
         problems.push(LABEL_PARTIAL_TELEMETRY.to_owned());
     }
     problems.truncate(4);
@@ -896,6 +958,9 @@ pub struct HostNotification {
 /// previous and new snapshot. Skipped before the startup sweep completes,
 /// for a muted host, or without a previous snapshot. `display_host` is the
 /// (privacy-aware) host name for the title.
+///
+/// Judges each snapshot without history, so intermittent partial telemetry
+/// flaps between warning and recovered; prefer [`notification_for_with`].
 pub fn notification_for(
     host: &str,
     display_host: &str,
@@ -909,10 +974,54 @@ pub fn notification_for(
         return None;
     }
     let previous = previous?;
-    let prev_state = summary_for_snapshot(Some(previous), host, mutes);
-    let next_state = summary_for_snapshot(Some(next), host, mutes);
+    notify(host, display_host, summary_for_snapshot(Some(previous), host, mutes), next, None, mutes, privacy)
+}
+
+/// The snapshots behind one notification: the new one, the one it
+/// replaces, and the one before that (which decides whether `previous`'s
+/// partial telemetry was warning).
+#[derive(Debug, Clone, Copy)]
+pub struct Transition<'a> {
+    pub before_previous: Option<&'a ServerSnapshot>,
+    pub previous: Option<&'a ServerSnapshot>,
+    pub next: &'a ServerSnapshot,
+}
+
+/// [`notification_for`] that judges each snapshot against the one before
+/// it ([`summary_for_snapshot_with`]): a single partial snapshot between
+/// complete ones announces nothing; the second partial in a row warns, and
+/// the complete snapshot after it recovers. Same gates as
+/// [`notification_for`].
+pub fn notification_for_with(
+    host: &str,
+    display_host: &str,
+    transition: Transition,
+    sweep_done: bool,
+    mutes: &MuteSet,
+    privacy: bool,
+) -> Option<HostNotification> {
+    if !sweep_done || mutes.is_host_muted(host) {
+        return None;
+    }
+    let previous = transition.previous?;
+    let prev_state = summary_for_snapshot_with(Some(previous), transition.before_previous, host, mutes);
+    notify(host, display_host, prev_state, transition.next, Some(previous), mutes, privacy)
+}
+
+/// The notification for a move from `prev_state` to `next`, judged against
+/// `next_previous`.
+fn notify(
+    host: &str,
+    display_host: &str,
+    prev_state: Level,
+    next: &ServerSnapshot,
+    next_previous: Option<&ServerSnapshot>,
+    mutes: &MuteSet,
+    privacy: bool,
+) -> Option<HostNotification> {
+    let next_state = summary_for_snapshot_with(Some(next), next_previous, host, mutes);
     let (title, critical) = transition_title(prev_state, next_state)?;
-    let mut body = describe_problems(Some(next), host, mutes, privacy);
+    let mut body = describe_problems_with(Some(next), next_previous, host, mutes, privacy);
     if body.is_empty() {
         body = display_error(&next.error, privacy);
     }

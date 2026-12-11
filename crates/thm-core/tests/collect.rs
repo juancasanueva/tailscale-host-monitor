@@ -12,8 +12,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use thm_core::collect::{
-    collect_snapshot_with_limits, group_disks_by_source, parse_containers, parse_disk_rows, parse_host,
-    parse_size, split_sections, ssh_command_for_host, Sections, MAX_DISKS, MAX_FAILED_UNITS, REMOTE_SCRIPT,
+    collect_snapshot_with_limits, group_disks_by_source, parse_containers, parse_disk_rows, parse_host, run_ssh_with_limits,
+    parse_size, split_sections, remote_command, ssh_command_for_host, Sections, MAX_DISKS, MAX_FAILED_UNITS, REMOTE_SCRIPT,
 };
 use thm_core::runner::{run_bounded_with, RunLimits};
 use thm_core::{ContainerMetrics, ContainerRuntime, HostMetrics, ServerSnapshot};
@@ -188,7 +188,7 @@ fn remote_script_keeps_template_escapes_resolved() {
     assert!(REMOTE_SCRIPT.contains("echo \"@@\"${prefix}\"_PS@@\""));
     assert!(REMOTE_SCRIPT.contains("tr -d '\"'"));
     assert!(!REMOTE_SCRIPT.contains("\\$"));
-    assert!(REMOTE_SCRIPT.starts_with("\nset -o pipefail"));
+    assert!(REMOTE_SCRIPT.starts_with("\n(set -o pipefail) 2>/dev/null && set -o pipefail\n"));
     assert!(REMOTE_SCRIPT.ends_with("echo \"@@END@@\"\n"));
 }
 
@@ -586,7 +586,7 @@ fn parse_size_supports_pb_and_pib_units() {
 #[test]
 fn remote_script_guards_pipefail_protects_df_avoids_sudo_spam_and_queries_both_kvm_uris() {
     for needle in [
-        "set -o pipefail 2>/dev/null || true",
+        "(set -o pipefail) 2>/dev/null && set -o pipefail",
         "timeout 4 df",
         "if t docker version >/dev/null 2>&1; then DOCKER=\"docker\"",
         "dump_kvm_uri qemu:///system || true",
@@ -689,7 +689,7 @@ fn caps_failed_units_at_16_after_deduplication() {
 #[test]
 fn remote_script_bounds_every_container_and_vm_probe_with_timeout_5() {
     for needle in [
-        "if command -v timeout >/dev/null 2>&1 && timeout -k 2 5 true >/dev/null 2>&1; then\n  t() { timeout -k 2 5 \"$@\" 3>&-; t_mark $? \"$@\"; }\nelif command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then\n  t() { timeout 5 \"$@\" 3>&-; t_mark $? \"$@\"; }\nelse\n  t() { \"$@\" 3>&-; }\nfi",
+        "if command -v timeout >/dev/null 2>&1 && timeout -k 2 5 true >/dev/null 2>&1; then\n  T_LIMITED=1\n  t() { timeout -k 2 5 \"$@\" 3>&-; t_mark $? \"$@\"; }\nelif command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then\n  T_LIMITED=1\n  t() { timeout 5 \"$@\" 3>&-; t_mark $? \"$@\"; }\nelse\n  t() { \"$@\" 3>&-; }\nfi",
         "t $bin ps --all",
         "t $bin stats --no-stream",
         "t $bin ps -aq",
@@ -732,7 +732,7 @@ fn probe_is_bounded(line: &str) -> bool {
 fn remote_script_marks_cut_off_probes_and_skips_their_sudo_retry() {
     for needle in [
         "exec 3>&1",
-        "late() { [ \"$1\" -eq 124 ] || [ \"$1\" -eq 137 ]; }",
+        "T_LIMITED=\"\"\nlate() { [ -n \"$T_LIMITED\" ] && { [ \"$1\" -eq 124 ] || [ \"$1\" -eq 137 ] || [ \"$1\" -eq 143 ]; }; }",
         "printf '\\n@@TIMEOUT %s@@\\n' \"$(t_name \"$@\")\" >&3",
         "case \"${1##*/}\" in virsh) echo kvm ;; *) echo \"${1##*/}\" ;; esac",
         "if t docker version >/dev/null 2>&1; then DOCKER=\"docker\"\n  elif late $?; then :\n  elif t sudo -n docker version",
@@ -840,6 +840,28 @@ fn private_temp_dir(prefix: &str) -> PathBuf {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => panic!("create {}: {error}", dir.display()),
         }
+    }
+}
+
+#[test]
+fn the_remote_command_runs_the_script_under_sh_as_one_quoted_word() {
+    let command = remote_command();
+    assert!(command.starts_with("sh -c '\n(set -o pipefail)"), "{command:?}");
+    assert!(command.ends_with("echo \"@@END@@\"\n'"), "{command:?}");
+    // Unquoting the word yields the script byte for byte.
+    let output = Command::new("/bin/sh")
+        .args(["-c", &format!("printf %s {}", &command["sh -c ".len()..])])
+        .output()
+        .expect("run sh");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), REMOTE_SCRIPT);
+}
+
+#[test]
+fn the_remote_script_uses_no_filename_glob() {
+    // zsh (and `failglob` bash) abort a command whose glob has no match.
+    for line in REMOTE_SCRIPT.lines() {
+        let code = line.split('\'').step_by(2).collect::<String>();
+        assert!(!code.contains("hwmon*") && !code.contains("/*"), "glob in {line:?}");
     }
 }
 
@@ -1045,4 +1067,249 @@ fn ssh_pipe_holder_returns_promptly_with_the_complete_snapshot() {
     assert_eq!(snapshot.host.expect("vitals").hostname, "fake-box");
     assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     assert!(eventually_dead(fake.holder_pid()), "pipe holder survived");
+}
+
+// --- remote script under any login shell ---
+
+/// Absolute path of `name` on this process's PATH.
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| p.is_file()))
+        .unwrap_or_default()
+}
+
+/// A fresh shim dir whose `sudo` only logs its arguments (and fails), so no
+/// test ever reaches the real sudo; returns the dir and the log path.
+fn shim_dir_with_logging_sudo() -> (PathBuf, PathBuf) {
+    let shim = private_temp_dir("thm-core-shim");
+    let sudo_log = shim.join("sudo.log");
+    let _guard = SPAWN_LOCK.write().unwrap_or_else(|e| e.into_inner());
+    write_executable(&shim.join("sudo"), &format!("echo \"$*\" >> '{}'\nexit 1", sudo_log.display()));
+    (shim, sudo_log)
+}
+
+/// Run the production remote command through a fake `ssh` that does what
+/// sshd does: join the remote words with spaces and hand them to the login
+/// shell's `-c`. `None` when `shell` is not installed here.
+fn run_under_login_shell(shell: &str, flags: &str) -> Option<thm_core::collect::SshOutput> {
+    let Some(login) = on_path(shell) else {
+        eprintln!("skipped: no {shell} on PATH");
+        return None;
+    };
+    let (shim, _) = shim_dir_with_logging_sudo();
+    let fake = FakeBin::new(&format!(
+        "while [ \"$1\" != -- ]; do shift; done\nshift 2\nPATH='{}:/usr/bin:/bin'; export PATH\nexec '{}' {flags} -c \"$*\"",
+        shim.display(),
+        login.display()
+    ));
+    let output = {
+        let _guard = SPAWN_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        run_ssh_with_limits(&fake.path, "fake-host", &ssh_limits(20_000))
+    };
+    let _ = fs::remove_dir_all(&shim);
+    Some(output)
+}
+
+fn assert_script_ran_to_the_end(shell: &str, output: &thm_core::collect::SshOutput) {
+    assert_eq!(output.error, "", "{shell}: {output:?}");
+    let text = &output.stdout;
+    assert!(text.starts_with("@@HOST@@\n"), "{shell} aborted before the first marker: {text:?}");
+    assert!(text.ends_with("@@END@@\n"), "{shell} aborted the script early: {text:?}");
+    let sections = split_sections(text);
+    for marker in ["HOST", "STAT", "SYS", "MEMINFO", "MEM", "DISK", "NET", "KVM", "PVE_QM", "PVE_PCT"] {
+        assert!(sections.contains(marker), "{shell}: no @@{marker}@@ in {text:?}");
+    }
+    assert!(sections.get("SYS").iter().any(|line| line.starts_with("TEMP=")), "{shell}: {text:?}");
+    assert!(sections.timeouts().is_empty(), "{shell}: {text:?}");
+}
+
+#[test]
+fn the_remote_script_runs_to_the_end_under_a_zsh_login_shell() {
+    // zsh aborts a command whose glob has no match (`hwmon*` on a host
+    // without hwmon) unless the script runs under `sh`.
+    if let Some(output) = run_under_login_shell("zsh", "-f") {
+        assert_script_ran_to_the_end("zsh", &output);
+    }
+}
+
+#[test]
+fn the_remote_script_runs_to_the_end_under_a_dash_login_shell() {
+    // An older dash exits on `set -o pipefail` (a special builtin error).
+    if let Some(output) = run_under_login_shell("dash", "") {
+        assert_script_ran_to_the_end("dash", &output);
+    }
+}
+
+#[test]
+fn the_remote_script_runs_to_the_end_under_a_bash_login_shell() {
+    if let Some(output) = run_under_login_shell("bash", "--noprofile --norc") {
+        assert_script_ran_to_the_end("bash", &output);
+    }
+}
+
+#[test]
+fn the_remote_script_itself_survives_dash_and_zsh_without_the_sh_wrapper() {
+    // Defence in depth: the script's own pipefail guard and hwmon loop must
+    // not abort even when a shell other than `sh` interprets it.
+    for (shell, flags) in [("dash", vec![]), ("zsh", vec!["-f", "-o", "shwordsplit"])] {
+        let Some(path) = on_path(shell) else { continue };
+        let (shim, _) = shim_dir_with_logging_sudo();
+        let script = format!("PATH='{}:/usr/bin:/bin'; export PATH\n{REMOTE_SCRIPT}", shim.display());
+        let mut args: Vec<&str> = flags.clone();
+        args.extend(["-c", &script]);
+        let run = {
+            let _guard = SPAWN_LOCK.read().unwrap_or_else(|e| e.into_inner());
+            run_bounded_with(&path, &args, &ssh_limits(20_000)).expect("spawn shell")
+        };
+        let _ = fs::remove_dir_all(&shim);
+        assert!(run.stdout.text.ends_with("@@END@@\n"), "{shell}: {:?} / {:?}", run.stdout.text, run.stderr.text);
+    }
+}
+
+// --- remote script: timeout status handling ---
+
+/// Make a `timeout` usable from a PATH of `shim:/usr/bin:/bin`: the system
+/// one when it lives there, else a GNU `timeout` found on this PATH
+/// (symlinked in), else the shell shim.
+fn install_timeout(shim: &Path) {
+    if ["/usr/bin/timeout", "/bin/timeout"].iter().any(|p| Path::new(p).is_file()) {
+        return;
+    }
+    let _guard = SPAWN_LOCK.write().unwrap_or_else(|e| e.into_inner());
+    match on_path("timeout").or_else(|| on_path("gtimeout")) {
+        Some(gnu) => std::os::unix::fs::symlink(gnu, shim.join("timeout")).expect("link timeout"),
+        None => write_executable(&shim.join("timeout"), TIMEOUT_SHIM),
+    }
+}
+
+/// Run the remote script with `shims` (name, body) first on PATH next to a
+/// logging `sudo` (unless one is given). Returns stdout, the sudo log, and
+/// the elapsed time.
+fn run_script_with_shims(shims: &[(&str, &str)], with_timeout: bool) -> (String, String, Duration) {
+    let (shim, sudo_log) = shim_dir_with_logging_sudo();
+    if with_timeout {
+        install_timeout(&shim);
+    }
+    {
+        let _guard = SPAWN_LOCK.write().unwrap_or_else(|e| e.into_inner());
+        for (name, body) in shims {
+            let body = body.replace("$LOG", &sudo_log.display().to_string());
+            write_executable(&shim.join(name), &body);
+        }
+    }
+    let script = format!("PATH='{}:/usr/bin:/bin'; export PATH\n{REMOTE_SCRIPT}", shim.display());
+    let limits = RunLimits { timeout: Duration::from_secs(40), max_stdout: 1_048_576, max_stderr: 1_048_576 };
+    let (run, elapsed) = {
+        let _guard = SPAWN_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let started = Instant::now();
+        let run = run_bounded_with(Path::new("/bin/sh"), &["-c", &script], &limits).expect("spawn sh");
+        (run, started.elapsed())
+    };
+    let sudo_calls = fs::read_to_string(&sudo_log).unwrap_or_default();
+    let _ = fs::remove_dir_all(&shim);
+    assert!(!run.timed_out, "the script stalled: {:?}", run.stdout.text);
+    assert!(run.stdout.text.ends_with("@@END@@\n"), "{:?}", run.stdout.text);
+    (run.stdout.text, sudo_calls, elapsed)
+}
+
+/// Every `@@TIMEOUT x@@` line in `raw`.
+fn timeout_markers(raw: &str) -> Vec<&str> {
+    raw.lines().filter(|line| line.starts_with("@@TIMEOUT ")).collect()
+}
+
+/// A busybox-style `timeout`: no `-k`, TERM on expiry, and the shell sees
+/// the probe's own death by SIGTERM (exit 143).
+const BUSYBOX_TIMEOUT: &str = r#"if [ "$1" = "-k" ]; then echo "timeout: unrecognized option: k" >&2; exit 1; fi
+n=$1; shift
+"$@" &
+pid=$!
+(sleep "$n"; kill -TERM "$pid" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+watcher=$!
+wait "$pid"; status=$?
+kill "$watcher" 2>/dev/null
+exit "$status""#;
+
+#[test]
+fn a_busybox_timeout_exit_143_marks_the_probe_and_skips_its_sudo_retry() {
+    let hung = "exec sleep 30";
+    let (raw, sudo_calls, elapsed) = run_script_with_shims(&[("timeout", BUSYBOX_TIMEOUT), ("docker", hung)], false);
+    assert_eq!(timeout_markers(&raw), ["@@TIMEOUT docker@@"], "{raw:?}");
+    assert!(!sudo_calls.contains("docker"), "a cut-off docker was retried under sudo: {sudo_calls:?}");
+    assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
+}
+
+#[test]
+fn exit_124_137_or_143_is_no_cut_off_when_no_timeout_was_applied() {
+    // `timeout` exists but cannot run, so `t` runs probes unbounded: a probe
+    // exiting with a timeout-like status is just a failed probe, gets no
+    // marker, and is still retried under sudo.
+    for status in ["124", "137", "143"] {
+        let docker = format!("exit {status}");
+        let (raw, sudo_calls, _) = run_script_with_shims(&[("timeout", "exit 1"), ("docker", &docker)], false);
+        assert_eq!(timeout_markers(&raw), [] as [&str; 0], "exit {status}: {raw:?}");
+        assert!(sudo_calls.contains("-n docker version"), "exit {status}: no sudo retry in {sudo_calls:?}");
+    }
+}
+
+// --- remote script: each probe's cut-off path ---
+
+const HUNG: &str = "exec sleep 30";
+
+fn assert_only_marker(raw: &str, name: &str) {
+    let expected = format!("@@TIMEOUT {name}@@");
+    let markers = timeout_markers(raw);
+    assert!(!markers.is_empty() && markers.iter().all(|m| *m == expected), "want only {expected}: {raw:?}");
+    assert_eq!(split_sections(raw).timeouts(), [name]);
+}
+
+#[test]
+fn a_hung_podman_is_marked_and_never_retried_under_sudo() {
+    let (raw, sudo_calls, elapsed) = run_script_with_shims(&[("podman", HUNG)], true);
+    assert_only_marker(&raw, "podman");
+    assert_eq!(timeout_markers(&raw).len(), 1, "{raw:?}");
+    assert!(!sudo_calls.contains("podman"), "{sudo_calls:?}");
+    assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
+}
+
+#[test]
+fn a_hung_virsh_is_marked_kvm_and_never_retried_under_sudo() {
+    let (raw, sudo_calls, elapsed) = run_script_with_shims(&[("virsh", HUNG)], true);
+    assert_only_marker(&raw, "kvm");
+    assert!(!sudo_calls.contains("virsh"), "{sudo_calls:?}");
+    assert!(split_sections(&raw).get("KVM").is_empty(), "{raw:?}");
+    assert!(elapsed < Duration::from_secs(25), "took {elapsed:?}");
+}
+
+#[test]
+fn a_hung_sudo_wrapped_virsh_is_marked_kvm_not_sudo() {
+    // Unprivileged virsh fails fast, the `sudo -n virsh` retry hangs: the
+    // marker names the probe, and the cut-off URI is not queried again.
+    let sudo = "echo \"$*\" >> '$LOG'\ncase \"$*\" in *virsh*) exec sleep 30 ;; esac\nexit 1";
+    let (raw, sudo_calls, elapsed) = run_script_with_shims(&[("virsh", "exit 1"), ("sudo", sudo)], true);
+    assert_only_marker(&raw, "kvm");
+    let calls: Vec<&str> = sudo_calls.lines().collect();
+    assert_eq!(
+        calls,
+        ["-n virsh -c qemu:///system domstats --state", "-n virsh -c qemu:///session domstats --state"],
+        "a cut-off sudo virsh was run again"
+    );
+    assert!(elapsed < Duration::from_secs(25), "took {elapsed:?}");
+}
+
+#[test]
+fn a_hung_qm_is_marked_and_never_retried_under_sudo() {
+    let (raw, sudo_calls, elapsed) = run_script_with_shims(&[("qm", HUNG)], true);
+    assert_only_marker(&raw, "qm");
+    assert_eq!(timeout_markers(&raw).len(), 1, "{raw:?}");
+    assert!(!sudo_calls.contains("qm"), "{sudo_calls:?}");
+    assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
+}
+
+#[test]
+fn a_hung_pct_is_marked_and_never_retried_under_sudo() {
+    let (raw, sudo_calls, elapsed) = run_script_with_shims(&[("pct", HUNG)], true);
+    assert_only_marker(&raw, "pct");
+    assert_eq!(timeout_markers(&raw).len(), 1, "{raw:?}");
+    assert!(!sudo_calls.contains("pct"), "{sudo_calls:?}");
+    assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
 }
