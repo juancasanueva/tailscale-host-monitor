@@ -1,0 +1,232 @@
+# Tailscale Host Monitor
+
+A native macOS app for watching the machines on your [Tailscale](https://tailscale.com) tailnet.
+It is a normal app with a window and a Dock icon, not a menu-bar panel.
+It finds machines through your local Tailscale client and reads live health data from Linux
+hosts over one read-only SSH command. Nothing is installed on the hosts.
+
+Built in Rust with [gpui-kit](https://gpui-kit.com).
+
+> **Screenshot:** placeholder. Add `docs/screenshot.png` (Host view, privacy mode on) before publishing.
+
+## Features
+
+- **Host**: a per-host dashboard that starts with a list of alerts you can act on. Then
+  gauges for CPU, memory, swap, and disks, sparklines for CPU and network history, storage
+  pools, workloads, failed systemd units, OS and kernel, CPU temperature, uptime, and SSH
+  round-trip time.
+- **Fleet**: a table of every monitored host, sortable by your own order, alerts, CPU,
+  memory, or the fullest disk. Click a row to open it in Host, or open SSH from the row.
+- **Nodes**: the tailnet machine list. Search by hostname, DNS name, IP, OS, or tag. Filter
+  by `All`, `Selected`, `Online`, `Linux`, or `Other`. Turn monitoring on or off for each
+  machine. A `SELF` badge marks this Mac, and saved hosts that are no longer on the tailnet
+  can be removed.
+- **About**: Tailscale status and version, fleet counts, refresh interval settings, the
+  config file path, and the shortcut list.
+- **Tailscale data**: whether the connection is direct or uses a DERP relay, exit node,
+  tunnel traffic, tags, and key expiry. Key expiry shows a warning within 14 days and turns
+  red once the key has expired.
+- **Host data** over one SSH command: load, uptime, CPU % (from the change in `/proc/stat`
+  between reads), memory and swap, network rates, OS and kernel, CPU temperature, and
+  failed systemd units.
+- **Storage**: `df` runs with a timeout so a stuck mount can't freeze it. Btrfs subvolumes
+  and ZFS datasets are grouped into one card that shows the fullest member. Pseudo
+  filesystems are hidden.
+- **Workloads**: Docker, Podman, KVM/libvirt (system and session), Proxmox `qm` VMs, and
+  Proxmox `pct` LXCs. A stopped Proxmox guest shows as a quiet `idle`, not an alert.
+- **Health rules**:
+  - CPU is judged by `load5 / cpuCount`: warning at `0.7`, critical at `1.0`.
+  - Memory: warning at 75 %, critical at 85 %.
+  - Disks: warning at 70 %, critical at 80 %.
+  - CPU temperature: warning at 85 °C.
+  - Failed systemd units, SSH errors, and missing or offline Tailscale nodes also raise
+    alerts.
+- **Mutes**: mute a whole host or a single alert. A muted card still shows its real numbers;
+  it just doesn't count as an alert. In `config.json`, an entry ending in `*` (for example
+  `container-docker-*`) mutes every alert whose id starts with that prefix. A bare `*` is
+  ignored, so a disk-full alert can't be hidden by accident.
+- **Privacy mode** (`P`): hides hostnames, IPs, DNS names, mount paths, workload names,
+  unit names, and remote error text, so screenshots are safe to share.
+- **Partial telemetry**: if a slow command times out on the host, the app keeps the data it
+  did get and labels the snapshot "Partial telemetry" ("workloads may be incomplete")
+  instead of discarding it. A single partial snapshot is shown as information; two in a
+  row raise a warning, so a briefly slow Docker daemon does not flood you with
+  notifications.
+- **Notifications**: macOS notifications when a host becomes unhealthy, can't be reached, or
+  recovers.
+- **Refresh intervals**: the selected host every 30 s, the tailnet every 5 min, and every
+  monitored host every 5 min. All three can be changed in About or in `config.json`.
+
+## Requirements
+
+- macOS 13 Ventura or later.
+- Tailscale, either the Mac app or the CLI. The app looks for the CLI in this order:
+  `TAILSCALE_BIN`, then `/Applications/Tailscale.app/Contents/MacOS/Tailscale`, then
+  `tailscale` on `PATH`, then the Homebrew locations (`/opt/homebrew/bin`,
+  `/usr/local/bin`).
+- Passwordless, key-based SSH from this Mac to each Linux host you monitor. The app runs
+  `ssh -o BatchMode=yes`, so it never prompts for a password or passphrase. Use an SSH agent
+  or an unencrypted key, and add any needed `User`/`HostName` entries to `~/.ssh/config`.
+- To build: Rust **1.100 or newer** and the Xcode command-line tools (`strip`, `codesign`,
+  `swift`, `sips`, `iconutil`).
+
+## Build and install
+
+```sh
+make bundle   # release build → "dist/Tailscale Host Monitor.app"
+make run      # build the bundle, then open it
+```
+
+Copy `dist/Tailscale Host Monitor.app` to `/Applications` to install it.
+
+The bundle is signed ad hoc, which means it has a local signature but no Developer ID.
+When you copy it to another Mac, Gatekeeper may block it the first time. Right-click the
+app, choose **Open**, then confirm.
+
+| Target | What it does |
+|---|---|
+| `make build` | Debug build of the workspace |
+| `make test` | `cargo test --workspace` |
+| `make lint` | `cargo clippy --workspace --all-targets -- -D warnings` |
+| `make bundle` | Release build. Strips the binary with `strip -x`, builds the `.app`, and signs it ad hoc |
+| `make run` | Runs `bundle`, then opens the app |
+| `make icon` | Rebuilds `packaging/AppIcon.icns` from `scripts/make-icon.swift` |
+| `make clean` | `cargo clean` and deletes `dist/` |
+
+Set `CARGO=/path/to/cargo` if `cargo` isn't on your `PATH`.
+`SKIP_BUILD=1 scripts/bundle.sh` rebuilds the bundle from an existing `target/release/thm-app`.
+
+The release profile keeps `strip = false` because `rust-objcopy` in Rust 1.100 doesn't work
+on macOS. The bundle script strips the binary with the system `strip` instead.
+
+## Usage
+
+1. Open the app. It reads your tailnet from the local Tailscale client.
+2. In **Nodes**, turn on monitoring for the machines you want to watch. Linux machines
+   report full health data. Other machines show only Tailscale status.
+3. Use **Host** for one machine and **Fleet** for all of them. The SSH and btop buttons
+   open Terminal.app. The first time, macOS asks whether the app may control Terminal.
+
+### Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| `1` – `9` | Select monitored host |
+| `←` / `→` | Previous / next view |
+| `r` | Refresh selected host (`⌘R` works even while typing) |
+| `R` | Refresh every host |
+| `T` | Open SSH in Terminal |
+| `B` | Run btop › htop › top over SSH |
+| `P` | Toggle privacy mask |
+| `/` | Search nodes |
+| `E` | Open config.json |
+| `Esc` | Back to Host |
+
+While a text field has focus, single-letter shortcuts type into the field. `Esc` leaves the
+field.
+
+## Configuration
+
+The config file is `~/Library/Application Support/TailscaleHostMonitor/config.json`.
+The app writes it safely (it never leaves a half-written file) and picks up changes you make
+in an editor while it's running. Press `E` to open it.
+
+```json
+{
+  "version": 1,
+  "monitoredHosts": ["web-1", "nas"],
+  "activeHost": "web-1",
+  "mutedHosts": ["lab-box"],
+  "mutedWarnings": {
+    "nas": ["disk-/mnt/backup", "container-docker-*"],
+    "__tailnet__": ["tailnet-error"]
+  },
+  "hostScanSecs": 30,
+  "tailnetScanSecs": 300,
+  "allHostsScanSecs": 300,
+  "privacyMode": false
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `version` | Must be `1`. Any other value resets the config to defaults. |
+| `monitoredHosts` | SSH targets in your Fleet order. Must be an array, or the config resets to defaults. |
+| `activeHost` | The host shown in Host. If it isn't in `monitoredHosts`, the first entry is used. |
+| `mutedHosts` | Hosts whose alerts are all muted. Their numbers stay visible. |
+| `mutedWarnings` | Host → list of muted alert ids or `prefix*` patterns. `__tailnet__` holds tailnet-wide mutes (`tailnet-error`). |
+| `hostScanSecs` | Refresh interval for the selected host: 10 – 3600 s (default 30). |
+| `tailnetScanSecs` | Tailnet scan interval: 30 – 3600 s (default 300). |
+| `allHostsScanSecs` | Refresh interval for all hosts: 60 – 86400 s (default 300). |
+| `privacyMode` | Whether privacy mode is on at launch. |
+
+The app is lenient when reading this file. Values outside a range are clamped to the
+nearest limit, and a malformed optional field falls back to its default.
+
+Alert ids include `cpu`, `mem`, `net`, `uptime`, `systemd-failed`, `ssh-error`,
+`no-telemetry`, `partial-telemetry`, `not-on-tailnet`, `tailscale-key-expiry`,
+`disk-<mount>`, and `container-<runtime>-<name>`. Older `container-<name>` mutes from the
+original plugin still apply to Docker containers.
+
+### Cache
+
+The last snapshot of each host is saved to `~/Library/Caches/TailscaleHostMonitor/snapshots.json`,
+so the window has data right away at launch. The file is written safely, 500 ms after the
+last change, with mode `0600` (only you can read it).
+
+## Security
+
+- **Read-only, one SSH command.** Each refresh runs one fixed shell script on the host
+  (it is built into the app as `crates/thm-core/src/remote_script.sh`). The script only
+  reads `/proc`, `/sys`, `df`, and the container/VM CLIs. Each slow command inside it has
+  its own timeout. The script is always run with POSIX `sh -c`, so it behaves the same
+  whether the remote login shell is bash, dash, or zsh.
+- **Nothing is installed or changed on the hosts.** No agent, no files, no services.
+- **Output size is capped.** SSH output is limited to 1 MiB and Tailscale JSON to 4 MiB.
+  Lists are limited to 256 workloads, 64 disks, 16 failed units, and 512 tailnet nodes. A
+  host that times out has its SSH process killed.
+- **Host names can't be read as SSH options.** The app runs
+  `ssh -o BatchMode=yes -o ConnectTimeout=8 -- <host>`. The `--` ends the option list, so a
+  host name from the tailnet or the config is always treated as a host. Terminal sessions
+  use `ssh -t -- <host>`. Values passed to AppleScript are arguments, never pasted into the
+  script text.
+- The app uses your own SSH keys, agent, and `~/.ssh/config`. It never stores or asks for
+  credentials.
+
+## `thm-probe` (developer CLI)
+
+`thm-probe` uses the same collectors as the app and prints JSON:
+
+```sh
+cargo run -p thm-core --bin thm-probe -- tailnet            # discover tailnet nodes
+cargo run -p thm-core --bin thm-probe -- status --host web-1 # one host snapshot
+cargo run -p thm-core --bin thm-probe -- status --host web-1 --compact
+```
+
+`--host` is required for `status` and not allowed for `tailnet`.
+
+## Architecture
+
+| Crate | Role |
+|---|---|
+| `crates/thm-core` | Plain Rust with no UI and full test coverage. Covers Tailscale discovery and parsing, the remote script, the SSH command runner (timeouts, process-group kill, output caps), output parsers, health rules and summaries, CPU and network rates, sparkline history, config, mutes, and the snapshot cache. |
+| `crates/thm-app` | The gpui-kit window app: shell (sidebar, toolbar, views), app state, refresh scheduler, keyboard shortcuts, privacy mode, and macOS features (Terminal, notifications). |
+
+Packaging lives in `packaging/` (the Info.plist template and the app icon) and `scripts/`
+(`bundle.sh`, `make-icon.sh`).
+
+## Credits
+
+- Ported from [omarchy-server-status](https://github.com/nixfred/omarchy-server-status) by
+  **nixfred** (Fred Nix and contributors), MIT License. The SSH collector that needs no
+  agent is based on the core by **Ryu**. The UI, health rules, and mute rules follow that
+  project.
+- UI built with [gpui-kit](https://github.com/longbridge/gpui-kit) (Apache-2.0).
+- See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+This project is not affiliated with or endorsed by Tailscale Inc. "Tailscale" is a trademark
+of Tailscale Inc.
+
+## License
+
+[MIT](LICENSE) © 2026 Juan Casanueva

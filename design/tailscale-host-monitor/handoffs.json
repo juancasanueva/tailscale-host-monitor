@@ -3,12 +3,13 @@
   "chosen": "01-source-list.html",
   "handoffs": {
     "01-source-list.html": {
-      "status": "sent",
+      "status": "implemented",
       "queued": false,
       "sentAt": "2026-12-11T20:05:24.738Z",
       "startedAt": null,
-      "implementedAt": null,
-      "feature": "odd/tasks/tailscale-host-monitor-app.md"
+      "implementedAt": "2026-12-11T20:55:17.772Z",
+      "feature": "odd/tasks/tailscale-host-monitor-app.md",
+      "note": "Native gpui-kit app (no loopback URL). Shell + Host/Fleet/Nodes/About committed d2ae0dc..ec0fcf1; each view screenshot-compared with this artboard. Gaps: kit controls ~24px vs 28px, toasts top-right, dark switch thumb. Live telemetry untested (no online Linux host)."
     }
   }
 }

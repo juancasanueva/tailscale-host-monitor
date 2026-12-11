@@ -1,0 +1,48 @@
+# Third-party notices
+
+## omarchy-server-status
+
+Tailscale Host Monitor is a Rust port of
+[omarchy-server-status](https://github.com/nixfred/omarchy-server-status) by nixfred
+(Fred Nix and contributors), which includes the agentless collector core by Ryu.
+The remote collection script, parsers, health rules, and mute rules are derived from that
+project and are used under its license:
+
+```text
+MIT License
+
+Copyright (c) 2026 Ryu
+Copyright (c) 2026 Fred Nix and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## gpui-kit
+
+The user interface is built with [gpui-kit](https://github.com/longbridge/gpui-kit)
+(<https://gpui-kit.com>) and its GPUI engine (originally from
+[Zed](https://github.com/zed-industries/zed)). These are licensed under the
+[Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) and are linked
+into the `thm-app` binary from crates.io without modification.
+
+## Other Rust crates
+
+The other dependencies are crates from crates.io, each under its own license (mostly
+MIT and/or Apache-2.0). `Cargo.lock` has the full list. Run `cargo tree` to see it, or a tool
+such as `cargo about` to collect their license texts.
