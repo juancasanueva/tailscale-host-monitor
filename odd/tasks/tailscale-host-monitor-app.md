@@ -34,14 +34,14 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | T3b | S3b S3i | worker | verifier: S3b unmet (B1) | 4e2dbf9 |
 | T3c | S3b S3i | worker | done (verifier: S3b met, S3i met) | ac4e9d6 |
 | T3d | S3b S3f | worker | done (verifier: S3b met, S3f met) | 8c6920e |
-| T3e | S3b | worker | in progress | |
+| T3e | S3b S3f S3i | worker | done (verifier pending) | f93524c, 325985a |
 | T4 | S3f S3b | worker | done | 2065a37 |
 | T5 | S4 S3e S3i S6 | worker | done | d2ae0dc |
 | T6 | S6 S3e S5 | worker | done | d8b7add |
 | T7 | S6 S3e S3f | worker | done | b45c797 |
 | T8 | S6 S3e | worker | done | 500fb71 |
 | T9 | S6 S3e S3g S3h | worker | done | e8cfb07 |
-| T10 | S2 | inline | pending | |
+| T10 | S2 S4 | worker | done | 78ec5cc |
 
 - TD — Three design directions in `design/tailscale-host-monitor/` (gentle-design); the chosen artboard drives T5–T9.
 - T1 — Workspace scaffold; gpui-kit window opens (build proves toolchain).
@@ -80,3 +80,5 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L16** (evidence): T5 committed d2ae0dc: shell matches artboard (sidebar glyph rows, badges, toolbar, privacy), keys exercised live (1,2,←,→,p,R,b,/,Esc), 22 tests, clippy clean. Gaps: toasts top-right vs bottom-centre, toolbar buttons ~24px vs 28px. Untested live: SSH fetch to an online Linux host (none online), notifications, window drag. View contract in crates/thm-app/src/views/mod.rs. T6–T9 launched in parallel on disjoint view files.
 - **L17** (evidence): native review of 8c6920e alone (worktree, since HEAD had moved) lineage review-0deff28cd627718f approved and acknowledged; 7 advisories → T3e. T5 (d2ae0dc) assess: medium, not due. T6–T9 launched in parallel (one view file each); T3e running in linked worktree branch feat/t3e-shell-portability.
 - **L18** (evidence): views committed — About e8cfb07, Fleet 500fb71, Nodes d8b7add, Host b45c797; integration ec0fcf1 (placeholder removed, clippy --all-targets clean, 54 app tests). Each worker compared its view with the artboard (headless Chrome) in normal and privacy mode; parent launched the integrated app and confirmed Nodes in privacy mode (host-NN, 100.x.x.x, SELF, DERP warn, filters with counts), then restored privacyMode=false. Remaining gaps: kit controls ~24 px vs 28 px (font_size 13), toasts top-right, dark switch thumb, DERP link not an alert (matches reference summaryFor). Untested live: telemetry from an online Linux host (none online), notifications. Design handoff reported implemented (no loopback URL: desktop app).
+- **L19** (evidence): T3e reviewed alone in its worktree (be6db8a) — lineage review-b1197d57a351e693 approved and acknowledged; 5 advisories (R3-001 csh/tcsh/fish untested; R3-002 *_with not wired — fixed in 325985a; R3-003 shell tests skip silently; R3-004 weak no-glob check; R3-005 harness falls through to real docker/virsh). Cherry-picked as f93524c; app switched to *_with in 325985a (54 app tests, clippy clean). T10 committed 78ec5cc: `make bundle` → 22 MB ad-hoc signed `.app`, codesign verify OK, launches as Foreground app with bundle id. README updated for sh -c and partial hysteresis.
+- **L20** (user, verbatim): "I have switched on some of my linux machines" → live check with a scratch HOME config monitoring the two online Linux hosts: beelink fetched over real SSH (Direct, ~350 ms RTT, 16 cores, load5/core 0.04, mem 14%, btrfs `/ +3` 20%, `/boot` 33%, no workloads, status OK, sidebar CPU/RAM summary, Fleet matrix with bars); macpro shows FAIL "SSH error" because `Host key verification failed` (its host key is not in known_hosts; BatchMode cannot prompt) — environmental, displayed correctly. Not yet seen live: workloads, sparklines over many samples, notifications.
