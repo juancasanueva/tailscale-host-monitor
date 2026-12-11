@@ -7,8 +7,11 @@
 
 pub mod clock;
 pub mod collect;
+pub mod config;
+pub mod health;
 pub(crate) mod js;
 pub mod model;
+pub mod rates;
 pub mod runner;
 pub mod tailnet;
 
