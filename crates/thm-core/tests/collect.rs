@@ -157,7 +157,19 @@ fn runtime_names(list: &[ContainerMetrics]) -> Vec<String> {
 fn terminates_ssh_options_before_the_host_supplied_by_discovery_or_settings() {
     assert_eq!(
         ssh_command_for_host("-oProxyCommand=touch /tmp/should-not-run"),
-        vec!["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "-oProxyCommand=touch /tmp/should-not-run"]
+        vec![
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=8",
+            "-o",
+            "ServerAliveInterval=5",
+            "-o",
+            "ServerAliveCountMax=2",
+            "--",
+            "-oProxyCommand=touch /tmp/should-not-run"
+        ]
     );
 }
 

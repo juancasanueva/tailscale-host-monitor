@@ -41,13 +41,20 @@ fn set_app_menus(cx: &mut App) {
     ]);
 }
 
+/// Quit after killing any SSH fetch or tailscale scan still running, so no
+/// child (each runs in its own process group) outlives the app.
+fn quit(cx: &mut App) {
+    thm_core::runner::kill_all_in_flight();
+    cx.quit();
+}
+
 fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         theme::apply(cx);
 
-        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+        cx.on_action(|_: &Quit, cx: &mut App| quit(cx));
         cx.on_action(|_: &Hide, cx: &mut App| cx.hide());
         cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
         cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
@@ -66,10 +73,17 @@ fn main() {
         cx.bind_keys(keys::bindings());
         set_app_menus(cx);
 
+        // Dock / system quit paths that bypass the Quit action.
+        cx.on_app_quit(|_| {
+            thm_core::runner::kill_all_in_flight();
+            async {}
+        })
+        .detach();
+
         // A single-window app: closing the window quits.
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                cx.quit();
+                quit(cx);
             }
         })
         .detach();

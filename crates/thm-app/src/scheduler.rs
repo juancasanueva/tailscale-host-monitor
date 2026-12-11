@@ -27,10 +27,71 @@ fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// Config persistence bookkeeping (pure): at most one write in flight; an
+/// edit made while writing is written afterwards with the latest config;
+/// the mtime of the last write that landed is ours, so the external-edit
+/// check never reloads (and undoes) our own save.
+#[derive(Debug, Default)]
+pub struct SaveState {
+    /// Bumped on every config change.
+    requested: u64,
+    /// Version being written, if a write is in flight.
+    writing: Option<u64>,
+    /// mtime of config.json as we last wrote or reloaded it.
+    known_mtime: Option<SystemTime>,
+}
+
+impl SaveState {
+    /// Bookkeeping for a config file whose current mtime is `known_mtime`.
+    pub fn new(known_mtime: Option<SystemTime>) -> Self {
+        Self { known_mtime, ..Self::default() }
+    }
+
+    /// Record a config change; returns the version to write now, or `None`
+    /// when a write is in flight (it is followed by another one).
+    pub fn request(&mut self) -> Option<u64> {
+        self.requested += 1;
+        if self.writing.is_some() {
+            return None;
+        }
+        self.writing = Some(self.requested);
+        self.writing
+    }
+
+    /// The write of `version` ended; `written` is the file's mtime after a
+    /// successful write (`None` when it failed or could not be read).
+    /// Returns the next version to write when the config changed meanwhile.
+    pub fn finished(&mut self, version: u64, written: Option<SystemTime>) -> Option<u64> {
+        if written.is_some() {
+            self.known_mtime = written;
+        }
+        if self.requested > version {
+            self.writing = Some(self.requested);
+        } else {
+            self.writing = None;
+        }
+        self.writing
+    }
+
+    pub fn busy(&self) -> bool {
+        self.writing.is_some()
+    }
+
+    /// Whether config.json at mtime `modified` is an external edit to reload
+    /// (never while our own write is in flight); remembers it when so.
+    pub fn reload_due(&mut self, modified: Option<SystemTime>) -> bool {
+        if self.busy() || modified.is_none() || modified == self.known_mtime {
+            return false;
+        }
+        self.known_mtime = modified;
+        true
+    }
+}
+
 impl AppView {
     /// Start the 1 s scheduler loop; keep the returned task alive.
     pub(crate) fn start_scheduler(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        self.config_mtime = self.state.config_path.as_deref().and_then(mtime);
+        self.config_save = SaveState::new(self.state.config_path.as_deref().and_then(mtime));
         cx.spawn(async move |this, cx| {
             loop {
                 if this.update(cx, |view, cx| view.tick(cx)).is_err() {
@@ -107,14 +168,7 @@ impl AppView {
     }
 
     fn apply_tailnet(&mut self, snapshot: TailnetSnapshot) {
-        let s = &mut self.state;
-        s.tailnet_error = snapshot.error.clone();
-        s.tailnet = Some(snapshot);
-        s.tailnet_scanning = false;
-        s.initial_scan_complete = true;
-        s.tailnet_scanned_at = Some(SystemTime::now());
-        let fetchable = s.fetchable_hosts();
-        s.queue.retain(|h| fetchable.contains(h));
+        self.state.apply_tailnet(snapshot);
     }
 
     /// Start the next queued fetch when none is in flight.
@@ -144,29 +198,15 @@ impl AppView {
     /// Store a fetched snapshot: notify on transitions, extend history,
     /// keep the previous snapshot for rates, advance the sweep, persist.
     fn apply_snapshot(&mut self, host: String, snapshot: ServerSnapshot, cx: &mut Context<Self>) {
-        let now = Instant::now();
-        let s = &mut self.state;
-        s.in_flight = None;
-        let was_done = s.sweep.done;
-        s.sweep.mark_finished(&host);
-        if !was_done && s.sweep.done {
-            s.last_all_hosts = Some(now);
-        }
-        if !s.is_monitored(&host) {
+        let monitored = self.state.is_monitored(&host);
+        let note = self.state.store_snapshot(host.clone(), snapshot, Instant::now());
+        if !monitored {
             return;
         }
-        s.fetched_at.insert(host.clone(), now);
-        s.fetched_wall.insert(host.clone(), SystemTime::now());
-        s.fetch_errors.remove(&host);
-
-        if let Some(note) = s.notification_for(&host, &snapshot)
-            && s.dedupe.should_send(&host, note.state, &note.body)
+        if let Some(note) = note
+            && self.state.dedupe.should_send(&host, note.state, &note.body)
         {
             system::notify(&note.title, &note.body);
-        }
-        s.history.entry(host.clone()).or_default().record(s.snapshots.get(&host), &snapshot);
-        if let Some(previous) = s.snapshots.insert(host.clone(), snapshot) {
-            s.previous.insert(host, previous);
         }
         self.schedule_cache_save(cx);
     }
@@ -187,51 +227,98 @@ impl AppView {
         }));
     }
 
-    /// Persist the config (atomic write on the background executor).
+    /// Persist the config (atomic write on the background executor). Writes
+    /// are serialized: while one is in flight, further edits are written by
+    /// the same task once it lands, always with the latest config.
     pub(crate) fn save_config(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.state.config_path.clone() else { return };
-        let config = self.state.config.clone();
-        self.config_saving = true;
+        if self.state.config_path.is_none() {
+            return;
+        }
+        let Some(first) = self.config_save.request() else { return };
         self.config_task = Some(cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { config.save(&path).map(|()| mtime(&path)) }).await;
-            let _ = this.update(cx, |view, cx| {
-                view.config_saving = false;
-                match result {
-                    Ok(modified) => {
-                        view.config_mtime = modified;
-                        view.state.config_error = None;
-                    }
-                    Err(error) => view.state.config_error = Some(format!("Could not save config: {error}")),
+            let mut version = first;
+            loop {
+                let Ok(Some((path, config))) =
+                    this.update(cx, |view, _| view.state.config_path.clone().map(|p| (p, view.state.config.clone())))
+                else {
+                    return;
+                };
+                let result = cx.background_spawn(async move { config.save(&path).map(|()| mtime(&path)) }).await;
+                let next = this.update(cx, |view, cx| {
+                    let written = match result {
+                        Ok(modified) => {
+                            view.state.config_error = None;
+                            modified
+                        }
+                        Err(error) => {
+                            view.state.config_error = Some(format!("Could not save config: {error}"));
+                            None
+                        }
+                    };
+                    cx.notify();
+                    view.config_save.finished(version, written)
+                });
+                match next {
+                    Ok(Some(again)) => version = again,
+                    _ => return,
                 }
-                cx.notify();
-            });
+            }
         }));
     }
 
     /// Re-read config.json after an external edit (e.g. the `e` shortcut).
     fn check_config_file(&mut self) {
-        if self.config_saving {
-            return;
-        }
         let Some(path) = self.state.config_path.clone() else { return };
-        let modified = mtime(&path);
-        if modified.is_none() || modified == self.config_mtime {
+        if !self.config_save.reload_due(mtime(&path)) {
             return;
         }
-        self.config_mtime = modified;
         let config = AppConfig::load(&path);
         if config != self.state.config {
             self.state.config = config;
-            let fetchable = self.state.fetchable_hosts();
-            self.state.queue.retain(|h| fetchable.contains(h));
+            self.state.prune_unmonitored(Instant::now());
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_due;
-    use std::time::{Duration, Instant};
+    use super::{is_due, SaveState};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    fn at(secs: u64) -> Option<SystemTime> {
+        Some(UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    #[test]
+    fn edits_during_a_write_are_written_once_more_with_the_latest_config() {
+        let mut saves = SaveState::new(at(1));
+        assert_eq!(saves.request(), Some(1), "the first edit starts a write");
+        assert!(saves.busy());
+        assert_eq!(saves.request(), None, "a second edit waits for the write in flight");
+        assert_eq!(saves.request(), None);
+        assert!(!saves.reload_due(at(2)), "no reload while our write is in flight");
+        assert_eq!(saves.finished(1, at(2)), Some(3), "the latest config is written next");
+        assert!(saves.busy());
+        assert_eq!(saves.finished(3, at(3)), None);
+        assert!(!saves.busy());
+        assert!(!saves.reload_due(at(3)), "our own final write is not reloaded");
+        assert!(saves.reload_due(at(4)), "an external edit is reloaded");
+        assert!(!saves.reload_due(at(4)), "once");
+        assert!(!saves.reload_due(None), "a missing file is not a change");
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_mtime_of_the_last_write_that_landed() {
+        let mut saves = SaveState::new(None);
+        assert!(saves.reload_due(at(1)), "a file that appears is an external edit");
+        assert_eq!(saves.request(), Some(1));
+        assert_eq!(saves.finished(1, at(2)), None);
+        assert_eq!(saves.request(), Some(2));
+        assert_eq!(saves.finished(2, None), None, "a failed write is not retried on its own");
+        assert!(!saves.busy());
+        assert!(!saves.reload_due(at(2)));
+        assert_eq!(saves.request(), Some(3), "the next edit writes again");
+    }
 
     #[test]
     fn due_when_never_run_or_interval_elapsed() {

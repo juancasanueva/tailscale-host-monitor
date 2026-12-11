@@ -73,8 +73,11 @@ pub struct Sweep {
 }
 
 impl Sweep {
-    /// Fix the targets; an empty sweep is immediately done.
-    pub fn begin(&mut self, targets: Vec<String>) {
+    /// Fix the targets (first occurrence of each, so a duplicate never costs
+    /// a second fetch); an empty sweep is immediately done.
+    pub fn begin(&mut self, mut targets: Vec<String>) {
+        let mut seen = HashSet::new();
+        targets.retain(|t| seen.insert(t.clone()));
         self.started = true;
         self.done = targets.is_empty();
         self.targets = targets;
@@ -105,6 +108,21 @@ impl Sweep {
                 self.done = true;
             }
         }
+    }
+
+    /// Drop a target that is no longer monitored: it is never dispatched,
+    /// and the sweep completes once every remaining target has finished.
+    pub fn remove(&mut self, host: &str) {
+        if !self.started || self.done {
+            return;
+        }
+        let Some(index) = self.targets.iter().position(|t| t == host) else { return };
+        self.targets.remove(index);
+        if index < self.dispatched {
+            self.dispatched -= 1;
+        }
+        self.finished.remove(host);
+        self.done = self.targets.iter().all(|t| self.finished.contains(t));
     }
 
     /// `Startup scan n/N` while running.
@@ -164,6 +182,64 @@ mod tests {
         sweep.mark_finished("b");
         assert!(sweep.done);
         assert_eq!(sweep.progress_text(), None);
+    }
+
+    #[test]
+    fn sweep_with_duplicate_targets_still_completes() {
+        let mut sweep = Sweep::default();
+        let pacing = Duration::from_secs(2);
+        let mut now = Instant::now();
+        sweep.begin(vec!["a".into(), "a".into(), "b".into()]);
+        let mut dispatched = Vec::new();
+        while let Some(host) = sweep.next_due(now, pacing).map(str::to_owned) {
+            sweep.mark_dispatched(now);
+            sweep.mark_finished(&host);
+            dispatched.push(host);
+            now += pacing;
+        }
+        assert!(sweep.done);
+        assert_eq!(dispatched, ["a", "b"], "a duplicate target cost a second SSH round trip");
+    }
+
+    #[test]
+    fn sweep_waits_for_pacing_even_after_fast_finish() {
+        let mut sweep = Sweep::default();
+        let t0 = Instant::now();
+        let pacing = Duration::from_secs(2);
+        sweep.begin(vec!["a".into(), "b".into()]);
+        assert_eq!(sweep.next_due(t0, pacing), Some("a"));
+        sweep.mark_dispatched(t0);
+        sweep.mark_finished("a");
+        assert!(!sweep.done);
+        assert_eq!(sweep.next_due(t0 + Duration::from_millis(500), pacing), None);
+        assert_eq!(sweep.next_due(t0 + pacing, pacing), Some("b"));
+    }
+
+    #[test]
+    fn a_removed_target_is_skipped_and_can_complete_the_sweep() {
+        let mut sweep = Sweep::default();
+        let t0 = Instant::now();
+        let pacing = Duration::from_secs(2);
+        sweep.begin(vec!["a".into(), "b".into(), "c".into()]);
+        sweep.mark_dispatched(t0);
+        sweep.remove("b");
+        assert_eq!(sweep.next_due(t0 + pacing, pacing), Some("c"));
+        assert_eq!(sweep.progress_text().as_deref(), Some("Startup scan 1/2"));
+        sweep.mark_finished("a");
+        assert!(!sweep.done);
+        sweep.remove("c");
+        assert!(sweep.done, "only finished targets are left");
+        assert_eq!(sweep.next_due(t0 + pacing, pacing), None);
+
+        // Removing an already dispatched target keeps the next one due.
+        let mut sweep = Sweep::default();
+        sweep.begin(vec!["a".into(), "b".into()]);
+        sweep.mark_dispatched(t0);
+        sweep.remove("a");
+        assert_eq!(sweep.next_due(t0 + pacing, pacing), Some("b"));
+        assert!(!sweep.done);
+        sweep.remove("zzz");
+        assert_eq!(sweep.targets, ["b"]);
     }
 
     #[test]

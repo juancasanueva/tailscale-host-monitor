@@ -9,7 +9,7 @@ use gpui_kit::*;
 use thm_core::config::AppConfig;
 
 use crate::keys::{self, Command};
-use crate::scheduler::is_due;
+use crate::scheduler::{is_due, SaveState};
 use crate::state::{AppState, View};
 use crate::system;
 use crate::theme;
@@ -22,8 +22,7 @@ pub struct AppView {
     pub views: Views,
     /// A press on a drag region armed a window move (see [`AppView::drag_region`]).
     drag_armed: bool,
-    pub(crate) config_mtime: Option<std::time::SystemTime>,
-    pub(crate) config_saving: bool,
+    pub(crate) config_save: SaveState,
     pub(crate) fetch_task: Option<Task<()>>,
     pub(crate) tailnet_task: Option<Task<()>>,
     pub(crate) cache_task: Option<Task<()>>,
@@ -40,8 +39,7 @@ impl AppView {
             state: AppState::load(),
             views: Views::new(window, cx),
             drag_armed: false,
-            config_mtime: None,
-            config_saving: false,
+            config_save: SaveState::default(),
             fetch_task: None,
             tailnet_task: None,
             cache_task: None,
@@ -216,7 +214,7 @@ impl AppView {
                 c.active_host = c.monitored_hosts.first().cloned().unwrap_or_default();
             }
         });
-        self.state.queue.retain(|h| h != target);
+        self.state.prune_unmonitored(std::time::Instant::now());
         self.state.snapshots.remove(target);
         self.state.previous.remove(target);
         self.state.history.remove(target);

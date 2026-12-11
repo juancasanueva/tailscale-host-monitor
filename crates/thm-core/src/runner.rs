@@ -25,6 +25,11 @@
 //! (`try_wait` fails) is waited for on the reaper thread
 //! ([`reap_wait_fallbacks`]).
 //!
+//! Every child stays registered by its process group from spawn until it is
+//! reaped (or handed to the reaper), so [`kill_all_in_flight`] can kill every
+//! running group when the app quits; registration and reaping share one
+//! lock, so a group is never signalled after its leader was reaped.
+//!
 //! Every entry point blocks for up to the timeout plus graces: call it from
 //! a background thread, never the UI thread.
 
@@ -67,6 +72,59 @@ static REAP_WAIT_FALLBACKS: AtomicUsize = AtomicUsize::new(0);
 static REAPER: Mutex<Option<mpsc::Sender<Child>>> = Mutex::new(None);
 /// Stuck children parked while no reaper thread could be started.
 static REAPER_BACKLOG: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+/// Process groups of the children [`run_bounded_with`] is running.
+static IN_FLIGHT: Groups = Groups::new();
+
+/// SIGKILL the process group of every child a bounded run is still running
+/// (e.g. an `ssh` fetch when the app quits). Returns how many groups were
+/// signalled. The runs themselves then return as killed children.
+pub fn kill_all_in_flight() -> usize {
+    IN_FLIGHT.kill_all()
+}
+
+/// Registry of the process groups of unreaped children (each group id is the
+/// leader's pid, reserved until that leader is reaped).
+struct Groups(Mutex<Vec<u32>>);
+
+impl Groups {
+    const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn insert(&self, pgid: u32) {
+        lock(&self.0).push(pgid);
+    }
+
+    fn forget(&self, pgid: u32) {
+        lock(&self.0).retain(|g| *g != pgid);
+    }
+
+    /// `try_wait` under the registry lock; a reaped child leaves the
+    /// registry before anyone could signal its (now reusable) group id.
+    fn try_reap(&self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
+        let mut groups = lock(&self.0);
+        let result = child.try_wait();
+        if matches!(result, Ok(Some(_))) {
+            let pgid = child.id();
+            groups.retain(|g| *g != pgid);
+        }
+        result
+    }
+
+    /// Kill every registered group; the lock is held so none is reaped meanwhile.
+    fn kill_all(&self) -> usize {
+        let groups = lock(&self.0);
+        for pgid in groups.iter() {
+            signal_group(*pgid);
+        }
+        groups.len()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        lock(&self.0).len()
+    }
+}
 
 /// Children that were still unreaped after their kill grace (stuck in an
 /// uninterruptible wait) and were handed to the shared reaper, since start.
@@ -197,15 +255,17 @@ pub fn run_bounded(
 /// whose output is held open). Once the direct child exited on its own the
 /// run is never a timeout: everything it wrote has been read.
 pub fn run_bounded_with(program: &Path, args: &[&str], limits: &RunLimits) -> io::Result<BoundedRun> {
-    run_bounded_probed(program, args, limits, group_membership)
+    run_bounded_in(program, args, limits, group_membership, &IN_FLIGHT)
 }
 
-/// [`run_bounded_with`] with the group membership check injected (tests).
-fn run_bounded_probed(
+/// [`run_bounded_with`] with the group membership check and the in-flight
+/// registry injected (tests).
+fn run_bounded_in(
     program: &Path,
     args: &[&str],
     limits: &RunLimits,
     probe: MembershipProbe,
+    groups: &Groups,
 ) -> io::Result<BoundedRun> {
     retry_backlog(&REAPER_BACKLOG);
     let (stdout_ours, stdout_child) = output_channel()?;
@@ -222,6 +282,7 @@ fn run_bounded_probed(
         // `command` drops here and closes our copies of the child's ends, so
         // EOF arrives once the child and its descendants close theirs.
     };
+    groups.insert(child.id());
 
     let overflow = Arc::new(AtomicBool::new(false));
     let abort = Arc::new(AtomicBool::new(false));
@@ -232,10 +293,10 @@ fn run_bounded_probed(
         match spawned {
             Ok(handle) => readers.push(handle),
             Err(error) => {
-                let status = kill_and_reap(&mut child);
+                let status = kill_and_reap(&mut child, groups);
                 abort.store(true, Ordering::SeqCst);
                 join_all(readers);
-                finish_reaping(child, status);
+                finish_reaping(child, status, groups);
                 return Err(error);
             }
         }
@@ -247,16 +308,16 @@ fn run_bounded_probed(
     let mut timed_out = false;
     let (status, exited) = loop {
         if overflow.load(Ordering::SeqCst) {
-            break (kill_and_reap(&mut child), false);
+            break (kill_and_reap(&mut child, groups), false);
         }
-        match child.try_wait() {
+        match groups.try_reap(&mut child) {
             Ok(Some(status)) => break (Some(status), true),
             Ok(None) if Instant::now() >= deadline => {
                 timed_out = true;
-                break (kill_and_reap(&mut child), false);
+                break (kill_and_reap(&mut child, groups), false);
             }
             Ok(None) => outputs.wait(&rx, POLL_INTERVAL),
-            Err(_) => break (kill_and_reap(&mut child), false),
+            Err(_) => break (kill_and_reap(&mut child, groups), false),
         }
     };
 
@@ -282,7 +343,7 @@ fn run_bounded_probed(
         outputs.wait_until_disconnected(&rx);
     }
     join_all(readers);
-    let status = finish_reaping(child, status);
+    let status = finish_reaping(child, status, groups);
 
     Ok(BoundedRun {
         stdout: outputs.stdout.unwrap_or_default(),
@@ -379,7 +440,15 @@ fn join_all(readers: Vec<JoinHandle<()>>) {
 /// SIGKILL the child's whole process group (its id is the child's pid, see
 /// `process_group(0)`); falls back to killing the direct child alone.
 fn kill_process_group(child: &mut Child) {
-    let group = format!("-{}", child.id());
+    if !signal_group(child.id()) {
+        let _ = child.kill();
+    }
+}
+
+/// SIGKILL process group `pgid` with the first [`KILL_PROGRAMS`] entry that
+/// starts; `true` when it reported success.
+fn signal_group(pgid: u32) -> bool {
+    let group = format!("-{pgid}");
     for kill in KILL_PROGRAMS {
         let status = Command::new(kill)
             .args(["-s", "KILL", "--", &group])
@@ -388,23 +457,22 @@ fn kill_process_group(child: &mut Child) {
             .stderr(Stdio::null())
             .status();
         match status {
-            Ok(status) if status.success() => return,
-            Ok(_) => break,
+            Ok(status) => return status.success(),
             Err(_) => continue,
         }
     }
-    let _ = child.kill();
+    false
 }
 
 /// Kill the group, re-send the kill once (a member forked while the first
 /// was delivered can miss it), then reap. Both kills go out before the reap,
 /// while the direct child's pid still reserves the group id, so they can
 /// only reach our group and need no `ps` proof.
-fn kill_and_reap(child: &mut Child) -> Option<ExitStatus> {
+fn kill_and_reap(child: &mut Child, groups: &Groups) -> Option<ExitStatus> {
     kill_process_group(child);
     thread::sleep(POLL_INTERVAL);
     kill_process_group(child);
-    reap(child, KILL_GRACE)
+    reap(child, KILL_GRACE, groups)
 }
 
 /// Whether a process group still has members, per `ps`.
@@ -484,14 +552,16 @@ fn group_membership_with(pgid: u32, programs: &[&str]) -> Membership {
 }
 
 /// Final status of the child. One still unreaped after the kill grace (stuck
-/// in an uninterruptible wait) goes to the shared reaper thread.
-fn finish_reaping(mut child: Child, status: Option<ExitStatus>) -> Option<ExitStatus> {
+/// in an uninterruptible wait) goes to the shared reaper thread, leaving the
+/// in-flight registry first (the reaper reaps without its lock).
+fn finish_reaping(mut child: Child, status: Option<ExitStatus>, groups: &Groups) -> Option<ExitStatus> {
     if status.is_some() {
         return status;
     }
-    if let Ok(Some(status)) = child.try_wait() {
+    if let Ok(Some(status)) = groups.try_reap(&mut child) {
         return Some(status);
     }
+    groups.forget(child.id());
     hand_to_reaper(child);
     None
 }
@@ -629,10 +699,10 @@ fn retry_backlog(backlog: &Mutex<Vec<Child>>) {
 }
 
 /// Reap a killed child, waiting at most `grace`.
-fn reap(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
+fn reap(child: &mut Child, grace: Duration, groups: &Groups) -> Option<ExitStatus> {
     let until = Instant::now() + grace;
     loop {
-        match child.try_wait() {
+        match groups.try_reap(child) {
             Ok(Some(status)) => return Some(status),
             Ok(None) if Instant::now() < until => thread::sleep(POLL_INTERVAL),
             _ => return None,
@@ -763,7 +833,7 @@ mod tests {
 
     fn sh_probed(script: &str, timeout: Duration, probe: MembershipProbe) -> BoundedRun {
         let limits = RunLimits { timeout, max_stdout: 4096, max_stderr: 4096 };
-        run_bounded_probed(Path::new("/bin/sh"), &["-c", script], &limits, probe).expect("spawn sh")
+        run_bounded_in(Path::new("/bin/sh"), &["-c", script], &limits, probe, &IN_FLIGHT).expect("spawn sh")
     }
 
     fn holder(run: &BoundedRun) -> String {
@@ -950,6 +1020,51 @@ mod tests {
         let still_parked = REAPER_BACKLOG.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|c| c.id() == pid);
         assert!(!still_parked, "the run did not retry the backlog");
         assert!(eventually_gone(&pid.to_string()), "the parked child stayed a zombie");
+    }
+
+    fn sh_in(script: &str, timeout: Duration, groups: &Groups) -> (BoundedRun, Duration) {
+        let limits = RunLimits { timeout, max_stdout: 4096, max_stderr: 4096 };
+        let started = Instant::now();
+        let run = run_bounded_in(Path::new("/bin/sh"), &["-c", script], &limits, group_membership, groups)
+            .expect("spawn sh");
+        (run, started.elapsed())
+    }
+
+    #[test]
+    fn kill_all_kills_every_in_flight_group_and_leaves_none_registered() {
+        // A private registry: the global one may hold other tests' children.
+        static GROUPS: Groups = Groups::new();
+        let worker = thread::spawn(|| sh_in("sleep 30 & echo $!; sleep 30", Duration::from_secs(20), &GROUPS));
+        let until = Instant::now() + Duration::from_secs(5);
+        while GROUPS.len() == 0 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(GROUPS.len(), 1, "the running child was not registered");
+        // Let the shell start its background holder before the kill.
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(GROUPS.kill_all(), 1);
+        let (run, elapsed) = worker.join().expect("runner thread");
+        assert!(!run.timed_out, "{run:?}");
+        assert!(!run.success());
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+        assert!(eventually_dead(&holder(&run)), "a group member survived kill_all");
+        assert_eq!(GROUPS.len(), 0, "a reaped child stayed registered");
+        assert_eq!(GROUPS.kill_all(), 0);
+    }
+
+    #[test]
+    fn finished_and_timed_out_runs_leave_no_group_registered() {
+        static GROUPS: Groups = Groups::new();
+        let (run, _) = sh_in("echo out", Duration::from_secs(5), &GROUPS);
+        assert!(run.success());
+        assert_eq!(GROUPS.len(), 0, "a completed run stayed registered");
+        let (run, _) = sh_in("sleep 30", Duration::from_millis(200), &GROUPS);
+        assert!(run.timed_out);
+        assert_eq!(GROUPS.len(), 0, "a timed-out run stayed registered");
+        let (run, _) = sh_in("sleep 30 & echo $!; exit 0", Duration::from_secs(5), &GROUPS);
+        assert!(run.success());
+        let _ = signal("-KILL", &holder(&run));
+        assert_eq!(GROUPS.len(), 0, "a run with a pipe holder stayed registered");
     }
 
     #[test]

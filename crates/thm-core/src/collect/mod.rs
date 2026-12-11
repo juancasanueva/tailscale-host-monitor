@@ -72,12 +72,27 @@ fn sh_single_quote(text: &str) -> String {
 }
 
 /// `ssh` argv for a host. `--` terminates options so a discovered or
-/// configured host can never be parsed as an ssh option.
+/// configured host can never be parsed as an ssh option. Keepalives
+/// (`ServerAliveInterval=5`, `ServerAliveCountMax=2`) make an `ssh` whose
+/// peer went silent exit on its own within about 10 s, even if it outlives
+/// the app that started it.
 pub fn ssh_command_for_host(ssh_host: &str) -> Vec<String> {
-    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", ssh_host]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+    [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "ServerAliveInterval=5",
+        "-o",
+        "ServerAliveCountMax=2",
+        "--",
+        ssh_host,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 /// Raw script output, or an error message for the snapshot.

@@ -177,6 +177,42 @@ impl AppState {
 
     // ---- tailnet ----
 
+    /// Store a `tailscale status --json` result and drop queued hosts that
+    /// are no longer fetchable. When a failed or empty scan is followed by a
+    /// clean one and the startup sweep ran with no targets (Tailscale was
+    /// down at launch), the sweep is reset so the next tick runs it again
+    /// instead of waiting for the all-hosts cadence.
+    pub fn apply_tailnet(&mut self, snapshot: TailnetSnapshot) {
+        let was_unusable = !self.tailnet_error.is_empty() || self.devices().is_empty();
+        self.tailnet_error = snapshot.error.clone();
+        self.tailnet = Some(snapshot);
+        self.tailnet_scanning = false;
+        self.initial_scan_complete = true;
+        self.tailnet_scanned_at = Some(SystemTime::now());
+        let clean = self.tailnet_error.is_empty() && !self.devices().is_empty();
+        if was_unusable && clean && self.sweep.started && self.sweep.targets.is_empty() {
+            self.sweep = Sweep::default();
+        }
+        let fetchable = self.fetchable_hosts();
+        self.queue.retain(|h| fetchable.contains(h));
+    }
+
+    /// Forget hosts that are no longer monitored: drop them (and anything no
+    /// longer fetchable) from the queue, and from the startup sweep, which
+    /// may complete at `now` as a result.
+    pub fn prune_unmonitored(&mut self, now: Instant) {
+        let fetchable = self.fetchable_hosts();
+        self.queue.retain(|h| fetchable.contains(h));
+        let was_done = self.sweep.done;
+        let gone: Vec<String> = self.sweep.targets.iter().filter(|t| !self.is_monitored(t)).cloned().collect();
+        for target in &gone {
+            self.sweep.remove(target);
+        }
+        if !was_done && self.sweep.done {
+            self.last_all_hosts = Some(now);
+        }
+    }
+
     pub fn devices(&self) -> &[TailnetDevice] {
         self.tailnet.as_ref().map(|t| t.devices.as_slice()).unwrap_or(&[])
     }
@@ -218,9 +254,9 @@ impl AppState {
         self.device_for(target).is_some_and(|d| d.online && d.supports_metrics)
     }
 
-    /// Eligible for an SSH snapshot fetch.
+    /// Eligible for an SSH snapshot fetch: still monitored, online Linux.
     pub fn can_fetch(&self, target: &str) -> bool {
-        self.can_btop(target)
+        self.is_monitored(target) && self.can_btop(target)
     }
 
     /// Monitored hosts eligible for a fetch, in custom order.
@@ -292,6 +328,32 @@ impl AppState {
     pub fn host_summary(&self, target: &str) -> Option<HostSummary> {
         let snap = self.snapshots.get(target)?;
         Some(rates::host_summary(target, self.previous.get(target), snap, &self.config.mutes))
+    }
+
+    /// Store a fetched snapshot of `host` finished at `now`: clear the
+    /// in-flight slot, advance the sweep, and (for a monitored host) record
+    /// fetch times, history and the previous snapshot for rates. Returns the
+    /// transition notification it raises, before dedupe.
+    pub fn store_snapshot(&mut self, host: String, snapshot: ServerSnapshot, now: Instant) -> Option<HostNotification> {
+        self.in_flight = None;
+        let was_done = self.sweep.done;
+        self.sweep.mark_finished(&host);
+        if !was_done && self.sweep.done {
+            self.last_all_hosts = Some(now);
+        }
+        if !self.is_monitored(&host) {
+            return None;
+        }
+        self.fetched_at.insert(host.clone(), now);
+        self.fetched_wall.insert(host.clone(), SystemTime::now());
+        self.fetch_errors.remove(&host);
+
+        let note = self.notification_for(&host, &snapshot);
+        self.history.entry(host.clone()).or_default().record(self.snapshots.get(&host), &snapshot);
+        if let Some(previous) = self.snapshots.insert(host.clone(), snapshot) {
+            self.previous.insert(host, previous);
+        }
+        note
     }
 
     /// The notification a new snapshot would raise (before dedupe).
@@ -386,6 +448,192 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use thm_core::model::{DiskMetrics, HostMetrics};
+
+    fn host_metrics() -> HostMetrics {
+        HostMetrics {
+            hostname: "alpha".into(),
+            cpu_count: 4,
+            load1: 0.1,
+            load5: 0.1,
+            load15: 0.1,
+            uptime_seconds: 3 * 86_400,
+            mem_total_bytes: 100,
+            mem_used_bytes: 10,
+            mem_available_bytes: 90,
+            swap_total_bytes: 0,
+            swap_used_bytes: 0,
+            disks: vec![DiskMetrics {
+                mount: "/".into(),
+                total_bytes: 100,
+                used_bytes: 10,
+                avail_bytes: 90,
+                source: None,
+                fstype: None,
+                shared_mounts: None,
+            }],
+            net_rx_bytes: 1024,
+            net_tx_bytes: 2048,
+            cpu_ticks_total: None,
+            cpu_ticks_idle: None,
+            os_name: None,
+            kernel: None,
+            cpu_temp_c: None,
+            failed_units: None,
+        }
+    }
+
+    fn healthy() -> ServerSnapshot {
+        ServerSnapshot {
+            schema_version: 1,
+            generated_at: "2027-01-15T08:00:00.000Z".into(),
+            ssh_host: "alpha".into(),
+            host: Some(host_metrics()),
+            containers: Vec::new(),
+            error: String::new(),
+            rtt_ms: Some(20),
+            partial: None,
+        }
+    }
+
+    fn partial() -> ServerSnapshot {
+        ServerSnapshot {
+            partial: Some("ssh alpha timed out; workloads may be incomplete".into()),
+            rtt_ms: None,
+            ..healthy()
+        }
+    }
+
+    fn device(name: &str, online: bool) -> TailnetDevice {
+        TailnetDevice {
+            id: format!("id-{name}"),
+            name: name.into(),
+            host_name: name.into(),
+            dns_name: format!("{name}.example.ts.net."),
+            os: "linux".into(),
+            kind: "Linux host".into(),
+            online,
+            ips: Vec::new(),
+            tags: Vec::new(),
+            last_seen: String::new(),
+            active: true,
+            is_self: false,
+            ssh_host: name.into(),
+            supports_metrics: true,
+            relay: None,
+            cur_addr: None,
+            connection_type: None,
+            exit_node: None,
+            exit_node_option: None,
+            key_expiry: None,
+            key_expired: None,
+            rx_bytes: None,
+            tx_bytes: None,
+        }
+    }
+
+    fn tailnet(devices: Vec<TailnetDevice>, error: &str) -> TailnetSnapshot {
+        TailnetSnapshot {
+            schema_version: 1,
+            generated_at: "2027-01-15T08:00:00.000Z".into(),
+            backend_state: if error.is_empty() { "Running".into() } else { String::new() },
+            devices,
+            error: error.into(),
+            version: None,
+        }
+    }
+
+    fn monitoring(hosts: &[&str]) -> AppState {
+        let config = AppConfig {
+            monitored_hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+            active_host: hosts.first().map(|h| (*h).to_owned()).unwrap_or_default(),
+            ..AppConfig::default()
+        };
+        AppState::new(config, None, None, BTreeMap::new())
+    }
+
+    #[test]
+    fn ok_partial_partial_ok_notifies_only_on_the_second_partial_and_the_recovery() {
+        let mut s = monitoring(&["alpha"]);
+        s.sweep.begin(Vec::new());
+        assert!(s.sweep.done);
+        let now = Instant::now();
+        let states: Vec<Option<Level>> = [healthy(), partial(), partial(), healthy()]
+            .into_iter()
+            .map(|snapshot| s.store_snapshot("alpha".into(), snapshot, now).map(|note| note.state))
+            .collect();
+        assert_eq!(states, [None, None, Some(Level::Warn), Some(Level::Pass)]);
+    }
+
+    #[test]
+    fn a_host_that_is_no_longer_monitored_cannot_be_fetched() {
+        let mut s = monitoring(&["alpha", "beta"]);
+        s.apply_tailnet(tailnet(vec![device("alpha", true), device("beta", true)], ""));
+        assert!(s.can_fetch("beta"));
+        s.config.monitored_hosts.retain(|h| h != "beta");
+        assert!(!s.can_fetch("beta"), "an unmonitored host would still get an SSH round trip");
+        assert!(s.can_fetch("alpha"));
+        assert_eq!(s.fetchable_hosts(), ["alpha"]);
+    }
+
+    #[test]
+    fn removing_a_host_mid_sweep_drops_it_from_the_queue_and_the_sweep() {
+        let mut s = monitoring(&["alpha", "beta"]);
+        s.apply_tailnet(tailnet(vec![device("alpha", true), device("beta", true)], ""));
+        s.sweep.begin(s.fetchable_hosts());
+        s.queue.push_back("beta", None);
+        s.config.monitored_hosts.retain(|h| h != "beta");
+        let now = Instant::now();
+        s.prune_unmonitored(now);
+        assert!(!s.queue.contains("beta"));
+        assert_eq!(s.sweep.targets, ["alpha"]);
+        assert_eq!(s.last_all_hosts, None);
+        s.store_snapshot("alpha".into(), healthy(), now);
+        assert!(s.sweep.done);
+        assert_eq!(s.last_all_hosts, Some(now));
+        // Removing the last unfinished target completes the sweep at once.
+        let mut s = monitoring(&["alpha", "beta"]);
+        s.apply_tailnet(tailnet(vec![device("alpha", true), device("beta", true)], ""));
+        s.sweep.begin(s.fetchable_hosts());
+        s.store_snapshot("alpha".into(), healthy(), now);
+        s.config.monitored_hosts.retain(|h| h != "beta");
+        s.prune_unmonitored(now);
+        assert!(s.sweep.done);
+        assert_eq!(s.last_all_hosts, Some(now));
+    }
+
+    #[test]
+    fn a_clean_scan_after_a_failed_first_scan_restarts_an_empty_sweep() {
+        let mut s = monitoring(&["alpha"]);
+        s.apply_tailnet(tailnet(Vec::new(), "Tailscale is not running"));
+        s.sweep.begin(s.fetchable_hosts());
+        assert!(s.sweep.done, "no eligible targets while the tailnet is down");
+        s.apply_tailnet(tailnet(Vec::new(), "Tailscale is not running"));
+        assert!(s.sweep.started, "a second failed scan does not restart the sweep");
+        s.apply_tailnet(tailnet(vec![device("alpha", true)], ""));
+        assert!(!s.sweep.started, "a recovered tailnet still waits for the all-hosts cadence");
+        s.sweep.begin(s.fetchable_hosts());
+        assert_eq!(s.sweep.targets, ["alpha"]);
+        assert!(!s.sweep.done);
+    }
+
+    #[test]
+    fn a_clean_rescan_keeps_a_sweep_that_had_targets() {
+        let mut s = monitoring(&["alpha"]);
+        s.apply_tailnet(tailnet(vec![device("alpha", true)], ""));
+        s.sweep.begin(s.fetchable_hosts());
+        s.store_snapshot("alpha".into(), healthy(), Instant::now());
+        assert!(s.sweep.done);
+        s.apply_tailnet(tailnet(Vec::new(), "Tailscale is not running"));
+        s.apply_tailnet(tailnet(vec![device("alpha", true)], ""));
+        assert!(s.sweep.started && s.sweep.done, "a completed sweep with targets is not repeated");
+        // An empty sweep after a clean scan (host offline) is also left alone.
+        let mut s = monitoring(&["alpha"]);
+        s.apply_tailnet(tailnet(vec![device("alpha", false)], ""));
+        s.sweep.begin(s.fetchable_hosts());
+        s.apply_tailnet(tailnet(vec![device("alpha", true)], ""));
+        assert!(s.sweep.started && s.sweep.done);
+    }
 
     #[test]
     fn views_cycle_both_ways() {
