@@ -1,7 +1,8 @@
 //! Port of the tailnet tests in the reference `tests/collect.test.ts`.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::RwLock;
@@ -159,14 +160,8 @@ struct FakeCli {
 
 impl FakeCli {
     fn new(body: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "thm-core-tailnet-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
+        let dir = private_temp_dir("thm-core-tailnet");
         let _guard = SPAWN_LOCK.write().unwrap_or_else(|e| e.into_inner());
-        fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("fake-tailscale");
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fake");
@@ -178,6 +173,26 @@ impl FakeCli {
         let started = Instant::now();
         let snapshot = collect_tailnet_snapshot_with_limits(&self.path, limits);
         (snapshot, started.elapsed())
+    }
+}
+
+/// A fresh directory only this user can enter. `create` (never
+/// `create_dir_all`) fails on an existing path, so a pre-planted directory or
+/// symlink is never reused; a name clash retries with the next name.
+fn private_temp_dir(prefix: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or_default();
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{n}", std::process::id()));
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return dir,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("create {}: {error}", dir.display()),
+        }
     }
 }
 

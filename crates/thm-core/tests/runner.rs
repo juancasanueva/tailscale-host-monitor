@@ -106,6 +106,21 @@ fn an_overflow_kills_the_whole_process_group() {
 }
 
 #[test]
+fn an_overflow_leaves_no_group_member_forked_during_the_kill() {
+    let lim = RunLimits { timeout: Duration::from_secs(5), max_stdout: 1024, max_stderr: 4096 };
+    let handles: Vec<_> = (0..20)
+        .map(|_| thread::spawn(move || sh("head -c 50000 /dev/zero; sleep 39.321", &lim).0.stdout.overflow))
+        .collect();
+    assert!(handles.into_iter().all(|h| h.join().unwrap()));
+    thread::sleep(Duration::from_millis(300));
+    let ps = Command::new("/bin/ps").args(["-axo", "pid=,command="]).output().unwrap();
+    let left: Vec<String> = String::from_utf8_lossy(&ps.stdout).lines()
+        .filter(|l| l.contains("sleep 39.321")).map(|l| l.split_whitespace().next().unwrap().to_owned()).collect();
+    for pid in &left { let _ = Command::new("/bin/kill").args(["-KILL", pid]).status(); }
+    assert!(left.is_empty(), "group members survived the overflow kill: {left:?}");
+}
+
+#[test]
 fn readers_are_released_even_when_a_holder_escapes_the_process_group() {
     if !Path::new("/usr/bin/perl").is_file() {
         eprintln!("skipped: /usr/bin/perl is unavailable to call setsid()");

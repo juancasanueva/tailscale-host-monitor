@@ -2,8 +2,9 @@
 //! `tests/collect.test.ts` (fixtures kept verbatim).
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::RwLock;
@@ -14,7 +15,7 @@ use thm_core::collect::{
     collect_snapshot_with_limits, group_disks_by_source, parse_containers, parse_disk_rows, parse_host,
     parse_size, split_sections, ssh_command_for_host, Sections, MAX_DISKS, MAX_FAILED_UNITS, REMOTE_SCRIPT,
 };
-use thm_core::runner::RunLimits;
+use thm_core::runner::{run_bounded_with, RunLimits};
 use thm_core::{ContainerMetrics, ContainerRuntime, HostMetrics, ServerSnapshot};
 
 const SAMPLE: &str = r#"@@HOST@@
@@ -687,7 +688,7 @@ fn caps_failed_units_at_16_after_deduplication() {
 #[test]
 fn remote_script_bounds_every_container_and_vm_probe_with_timeout_5() {
     for needle in [
-        "if command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then\n  t() { timeout 5 \"$@\"; }\nelse\n  t() { \"$@\"; }\nfi",
+        "if command -v timeout >/dev/null 2>&1 && timeout -k 2 5 true >/dev/null 2>&1; then\n  t() { timeout -k 2 5 \"$@\"; }\nelif command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then\n  t() { timeout 5 \"$@\"; }\nelse\n  t() { \"$@\"; }\nfi",
         "t $bin ps --all",
         "t $bin stats --no-stream",
         "t $bin ps -aq",
@@ -706,14 +707,116 @@ fn remote_script_bounds_every_container_and_vm_probe_with_timeout_5() {
     ] {
         assert!(REMOTE_SCRIPT.contains(needle), "missing {needle:?}");
     }
-    // Every remaining mention of a probe binary is a `command -v` existence check.
+    // Every remaining mention of a probe binary is a `command -v` existence
+    // check or runs under `t`, directly or as `t sudo -n <probe>`.
     for line in REMOTE_SCRIPT.lines() {
-        for probe in ["docker ", "podman ", "virsh ", "qm ", "pct "] {
-            for (at, _) in line.match_indices(probe) {
-                let before = &line[..at];
-                let wrapped = before.ends_with("t ") || before.ends_with("sudo -n ") || before.ends_with("-v ");
-                assert!(wrapped, "unbounded probe {probe:?} in line {line:?}");
+        assert!(probe_is_bounded(line), "unbounded probe in line {line:?}");
+    }
+}
+
+fn probe_is_bounded(line: &str) -> bool {
+    ["docker ", "podman ", "virsh ", "qm ", "pct "].iter().all(|probe| {
+        line.match_indices(probe).all(|(at, _)| {
+            let before = &line[..at];
+            let under_t = |prefix: &str| prefix.ends_with(" t ") || prefix == "t " || prefix.ends_with("(t ");
+            match before.strip_suffix("sudo -n ") {
+                Some(sudo_prefix) => under_t(sudo_prefix),
+                None => under_t(before) || before.ends_with("command -v "),
             }
+        })
+    })
+}
+
+#[test]
+fn the_probe_guard_rejects_an_unwrapped_sudo_probe() {
+    for unbounded in [
+        "  elif sudo -n docker version >/dev/null 2>&1; then",
+        "  t qm list 2>/dev/null || sudo -n qm list 2>/dev/null || true",
+        "  sudo -n virsh -c \"$uri\" domstats --state",
+        "  x=$(sudo -n podman ps -aq)",
+        "  sudo -n pct list",
+        "  docker ps",
+    ] {
+        assert!(!probe_is_bounded(unbounded), "guard accepted {unbounded:?}");
+    }
+    for bounded in ["  elif t sudo -n docker version", "  t pct list 2>/dev/null || t sudo -n pct list", "if command -v qm >/dev/null"] {
+        assert!(probe_is_bounded(bounded), "guard rejected {bounded:?}");
+    }
+}
+
+#[test]
+fn remote_script_cuts_off_a_hung_probe_and_still_emits_the_trailing_markers() {
+    let shim = private_temp_dir("thm-core-shim");
+    let pid_file = shim.join("docker.pid");
+    {
+        let _guard = SPAWN_LOCK.write().unwrap_or_else(|e| e.into_inner());
+        // A docker that ignores SIGTERM and never answers: only `-k` stops it.
+        let docker = format!("echo $$ > '{}'\ntrap '' TERM\nexec sleep 30", pid_file.display());
+        write_executable(&shim.join("docker"), &docker);
+        // Never consult the real sudo from a test.
+        write_executable(&shim.join("sudo"), "exit 1");
+        if !["/usr/bin/timeout", "/bin/timeout"].iter().any(|p| Path::new(p).is_file()) {
+            eprintln!("no system timeout: using a shell `timeout -k K N` shim");
+            write_executable(&shim.join("timeout"), TIMEOUT_SHIM);
+        }
+    }
+    let script = format!("PATH='{}:/usr/bin:/bin'; export PATH\n{REMOTE_SCRIPT}", shim.display());
+    let limits = RunLimits { timeout: Duration::from_secs(20), max_stdout: 1_048_576, max_stderr: 1_048_576 };
+    let (run, elapsed) = {
+        let _guard = SPAWN_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let started = Instant::now();
+        let run = run_bounded_with(Path::new("/bin/sh"), &["-c", &script], &limits).expect("spawn sh");
+        (run, started.elapsed())
+    };
+    let docker_pid: Option<u32> = fs::read_to_string(&pid_file).ok().and_then(|raw| raw.trim().parse().ok());
+    let docker_dead = docker_pid.map(eventually_dead);
+    if docker_dead == Some(false) {
+        let _ = Command::new("/bin/kill").args(["-KILL", &docker_pid.unwrap().to_string()]).status();
+    }
+    let _ = fs::remove_dir_all(&shim);
+
+    assert!(docker_pid.is_some(), "the fake docker never ran");
+    assert!(!run.timed_out, "the hung probe stalled the script: {:?}", run.stdout.text);
+    assert!(run.stdout.text.contains("\n@@PVE_QM@@\n"), "{:?}", run.stdout.text);
+    assert!(run.stdout.text.ends_with("@@END@@\n"), "{:?}", run.stdout.text);
+    assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
+    assert_eq!(docker_dead, Some(true), "the hung docker survived its timeout");
+}
+
+/// `timeout [-k K] N cmd...` for hosts without one: TERM after N seconds,
+/// KILL K seconds later.
+const TIMEOUT_SHIM: &str = r#"k=
+if [ "$1" = "-k" ]; then k=$2; shift 2; fi
+n=$1; shift
+"$@" &
+pid=$!
+(sleep "$n"; kill -TERM "$pid" 2>/dev/null; if [ -n "$k" ]; then sleep "$k"; kill -KILL "$pid" 2>/dev/null; fi) </dev/null >/dev/null 2>&1 &
+watcher=$!
+wait "$pid"; status=$?
+kill "$watcher" 2>/dev/null
+exit "$status""#;
+
+fn write_executable(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write executable");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod executable");
+}
+
+/// A fresh directory only this user can enter. `create` (never
+/// `create_dir_all`) fails on an existing path, so a pre-planted directory or
+/// symlink is never reused; a name clash retries with the next name.
+fn private_temp_dir(prefix: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or_default();
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{n}", std::process::id()));
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return dir,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("create {}: {error}", dir.display()),
         }
     }
 }
@@ -738,14 +841,8 @@ struct FakeBin {
 impl FakeBin {
     /// A `#!/bin/sh` fake in a fresh temp dir; `$DIR` in `body` is that dir.
     fn new(body: &str) -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "thm-core-collect-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
+        let dir = private_temp_dir("thm-core-collect");
         let _guard = SPAWN_LOCK.write().unwrap_or_else(|e| e.into_inner());
-        fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("fake-ssh");
         fs::write(&path, format!("#!/bin/sh\nDIR='{}'\n{body}\n", dir.display())).expect("write fake");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fake");
@@ -791,7 +888,7 @@ fn eventually_dead(pid: u32) -> bool {
     false
 }
 
-const VITALS: &str = r#"printf '%s\n' '@@HOST@@' 'fake-box' '4' '0.50 0.40 0.30 1/200 1' '86400 0' '@@MEM@@' 'Mem: 1000 200 800 0 0 800' 'Swap: 0 0 0' '@@DISK@@' '/dev/sda1 ext4 / 10000 2000 8000'"#;
+const VITALS: &str = r#"printf '%s\n' '@@HOST@@' 'fake-box' '4' '0.50 0.40 0.30 1/200 1' '86400 0' '@@MEM@@' 'Mem: 1000 200 800 0 0 800' 'Swap: 0 0 0' '@@DISK@@' '/dev/sda1 ext4 / 10000 2000 8000' '@@NET@@'"#;
 
 #[test]
 fn ssh_timeout_without_vitals_reports_timed_out_and_kills_the_group() {
@@ -822,6 +919,15 @@ fn ssh_timeout_with_a_truncated_host_section_is_still_a_timeout() {
     let (snapshot, _) = fake.collect(&ssh_limits(300));
     assert_eq!(snapshot.error, "ssh fake-host timed out");
     assert!(snapshot.host.is_none());
+}
+
+#[test]
+fn ssh_timeout_before_the_vitals_finish_is_still_a_timeout() {
+    let fake = FakeBin::new("printf '%s\\n' '@@HOST@@' 'sick-box' '4' '3.9 3.9 3.9 1/200 1' '86400 0' '@@STAT@@' 'cpu 1 2 3 4' '@@SYS@@' 'KERNEL=6.1'\nsleep 30");
+    let (snapshot, elapsed) = fake.collect(&ssh_limits(400));
+    assert_eq!(snapshot.error, "ssh fake-host timed out");
+    assert!(snapshot.host.is_none());
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
 }
 
 #[test]

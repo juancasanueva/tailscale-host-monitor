@@ -4,7 +4,11 @@
 //!
 //! The child runs in its own process group, and timeout, overflow, or a
 //! descendant still holding the output open after the child exited kill the
-//! whole group. Output arrives over socketpairs with a read timeout, so each
+//! whole group. The group kill is re-sent (a member forked while the first
+//! one was delivered can miss it), but once the direct child is reaped only
+//! while a live member provably keeps the group id reserved. A killed child
+//! that is not reaped within the grace is handed to a detached reaper thread
+//! so it never stays a zombie. Output arrives over socketpairs with a read timeout, so each
 //! reader thread re-checks an abort flag at least every [`READ_TICK`]:
 //! [`run_bounded_with`] never returns before both reader threads ended, even
 //! when a process outside the group (a daemonized ControlPersist master, or a
@@ -32,6 +36,8 @@ const EXIT_GRACE: Duration = Duration::from_millis(300);
 const KILL_GRACE: Duration = Duration::from_millis(500);
 /// `kill(1)` locations; std has no `killpg` and thm-core takes no libc dep.
 const KILL_PROGRAMS: [&str; 2] = ["/bin/kill", "/usr/bin/kill"];
+/// `ps(1)` locations, used to prove a process group still has members.
+const PS_PROGRAMS: [&str; 2] = ["/bin/ps", "/usr/bin/ps"];
 
 /// Text collected under a byte budget.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -160,9 +166,10 @@ pub fn run_bounded_with(program: &Path, args: &[&str], limits: &RunLimits) -> io
             Ok(handle) => readers.push(handle),
             Err(error) => {
                 kill_process_group(&mut child);
-                reap(&mut child, KILL_GRACE);
+                let status = reap(&mut child, KILL_GRACE);
                 abort.store(true, Ordering::SeqCst);
                 join_all(readers);
+                finish_reaping(child, status);
                 return Err(error);
             }
         }
@@ -192,23 +199,28 @@ pub fn run_bounded_with(program: &Path, args: &[&str], limits: &RunLimits) -> io
         }
     };
 
-    if exited && !outputs.wait_all(&rx, EXIT_GRACE) {
-        // A descendant (ProxyCommand, background job) still holds a stream.
-        // The child is already reaped; while any member of its group lives
-        // the kernel keeps the group id reserved, so this reaches exactly
-        // those descendants. (If the holder is outside the group and the
-        // group is empty, the id could in theory be reused in the
-        // milliseconds since reaping; pids are allocated sequentially, so
-        // that window is accepted.)
-        kill_process_group(&mut child);
+    let reaped = status.is_some();
+    if exited {
+        if !outputs.wait_all(&rx, EXIT_GRACE) {
+            // A descendant (ProxyCommand, background job) still holds a
+            // stream. The child is already reaped, so its group id is only
+            // ours to signal while a member keeps it reserved.
+            kill_group_again(&mut child, reaped);
+        }
+    } else {
+        // A member forked while the first kill was delivered can miss it.
+        kill_group_again(&mut child, reaped);
     }
     if !outputs.wait_all(&rx, KILL_GRACE) {
-        // Held open from outside the group: stop reading; every reader sees
-        // the flag within one READ_TICK.
+        // One last kill for a member forked during the previous one, then
+        // stop reading: what is left holds a stream from outside the group.
+        // Every reader sees the flag within one READ_TICK.
+        kill_group_again(&mut child, reaped);
         abort.store(true, Ordering::SeqCst);
         outputs.wait_until_disconnected(&rx);
     }
     join_all(readers);
+    let status = finish_reaping(child, status);
 
     Ok(BoundedRun {
         stdout: outputs.stdout.unwrap_or_default(),
@@ -322,6 +334,50 @@ fn kill_process_group(child: &mut Child) {
     let _ = child.kill();
 }
 
+/// Re-send the group kill. Before the direct child is reaped its pid keeps
+/// the group id reserved; afterwards the id may be reused once the group is
+/// empty, so the kill is only sent while `ps` shows a member (which keeps the
+/// id reserved). Without that proof nothing is signalled and the caller only
+/// aborts its readers.
+fn kill_group_again(child: &mut Child, reaped: bool) {
+    if !reaped || group_has_members(child.id()) {
+        kill_process_group(child);
+    }
+}
+
+/// Whether any process (zombies included) still belongs to group `pgid`.
+/// `false` when `ps` is unavailable: an unproven group is never signalled.
+fn group_has_members(pgid: u32) -> bool {
+    let wanted = pgid.to_string();
+    for ps in PS_PROGRAMS {
+        let output = Command::new(ps).args(["-A", "-o", "pgid="]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        match output {
+            Ok(output) if output.status.success() => {
+                return String::from_utf8_lossy(&output.stdout).lines().any(|line| line.trim() == wanted);
+            }
+            Ok(_) => return false,
+            Err(_) => continue,
+        }
+    }
+    false
+}
+
+/// Final status of the child. One still unreaped after the kill grace (stuck
+/// in an uninterruptible wait) goes to a detached thread that blocks in
+/// `wait()`, one thread per stuck child, so it never lingers as a zombie.
+fn finish_reaping(mut child: Child, status: Option<ExitStatus>) -> Option<ExitStatus> {
+    if status.is_some() {
+        return status;
+    }
+    if let Ok(Some(status)) = child.try_wait() {
+        return Some(status);
+    }
+    let _ = thread::Builder::new().name("thm-runner-reaper".to_owned()).spawn(move || {
+        let _ = child.wait();
+    });
+    None
+}
+
 /// Reap a killed child, waiting at most `grace`.
 fn reap(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
     let until = Instant::now() + grace;
@@ -406,6 +462,17 @@ mod tests {
         assert_eq!(run.stdout.text, "out\n");
         assert_eq!(run.stderr.text, "err\n");
         assert_eq!(run.exit_label(), "3");
+    }
+
+    #[test]
+    fn a_group_counts_as_populated_only_while_a_member_exists() {
+        let mut child = Command::new("/bin/sleep").arg("30").process_group(0).spawn().expect("spawn sleep");
+        let pgid = child.id();
+        let populated = group_has_members(pgid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(populated, "a live leader was not seen in its group");
+        assert!(!group_has_members(pgid), "an empty group was reported populated");
     }
 
     #[test]

@@ -30,8 +30,9 @@ pub const SSH_LIMITS: RunLimits =
 const SSH_INSTALL_HINT: &str = "Install an OpenSSH client to collect host metrics";
 
 /// One read-only remote script per refresh (the reference script, plus a `t`
-/// helper that bounds every container/VM probe with `timeout 5` when the host
-/// has a working `timeout`).
+/// helper that bounds every container/VM probe with `timeout -k 2 5`, or
+/// `timeout 5` where `-k` is unsupported, when the host has a working
+/// `timeout`).
 ///
 /// Collects kernel telemetry (/proc/loadavg, /proc/uptime, /proc/stat,
 /// /proc/meminfo, /proc/net/dev, hwmon/thermal, failed systemd units),
@@ -92,8 +93,13 @@ pub fn run_ssh_with_limits(program: &Path, ssh_host: &str, limits: &RunLimits) -
         }
     }
     if run.timed_out {
-        // Keep the vitals that arrived before a slow workload probe stalled.
-        if parse_host(&split_sections(&run.stdout.text)).is_some() {
+        // Keep the vitals that arrived before a slow workload probe stalled,
+        // but only once all of them did: `@@NET@@` follows the last vitals
+        // section (memory and disks), so a host that hung earlier (in
+        // `systemctl --failed`, `df`) is a timeout, not a host with zero
+        // memory and no disks.
+        let sections = split_sections(&run.stdout.text);
+        if sections.contains("NET") && parse_host(&sections).is_some() {
             return SshOutput { stdout: run.stdout.text, error: String::new() };
         }
         return failed(format!("ssh {ssh_host} timed out"));

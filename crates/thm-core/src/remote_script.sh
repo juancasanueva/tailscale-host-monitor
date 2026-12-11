@@ -39,7 +39,9 @@ DF_ARGS="-B1 --output=source,fstype,target,size,used,avail -x tmpfs -x devtmpfs 
 (timeout 4 df $DF_ARGS 2>/dev/null || df -l $DF_ARGS 2>/dev/null) | tail -n +2 || true
 echo "@@NET@@"
 tail -n +3 /proc/net/dev 2>/dev/null || true
-if command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then
+if command -v timeout >/dev/null 2>&1 && timeout -k 2 5 true >/dev/null 2>&1; then
+  t() { timeout -k 2 5 "$@"; }
+elif command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then
   t() { timeout 5 "$@"; }
 else
   t() { "$@"; }
