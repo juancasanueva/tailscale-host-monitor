@@ -37,10 +37,10 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | T3e | S3b | worker | in progress | |
 | T4 | S3f S3b | worker | done | 2065a37 |
 | T5 | S4 S3e S3i S6 | worker | done | d2ae0dc |
-| T6 | S6 S3e S5 | worker | in progress | |
-| T7 | S6 S3e S3f | worker | in progress | |
-| T8 | S6 S3e | worker | in progress | |
-| T9 | S6 S3e S3g S3h | worker | in progress | |
+| T6 | S6 S3e S5 | worker | done | d8b7add |
+| T7 | S6 S3e S3f | worker | done | b45c797 |
+| T8 | S6 S3e | worker | done | 500fb71 |
+| T9 | S6 S3e S3g S3h | worker | done | e8cfb07 |
 | T10 | S2 | inline | pending | |
 
 - TD — Three design directions in `design/tailscale-host-monitor/` (gentle-design); the chosen artboard drives T5–T9.
