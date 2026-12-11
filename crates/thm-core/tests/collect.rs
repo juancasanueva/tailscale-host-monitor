@@ -1313,3 +1313,14 @@ fn a_hung_pct_is_marked_and_never_retried_under_sudo() {
     assert!(!sudo_calls.contains("pct"), "{sudo_calls:?}");
     assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
 }
+
+#[test]
+fn remote_command_round_trips_through_a_zsh_login_shell() {
+    if !Path::new("/bin/zsh").exists() {
+        panic!("/bin/zsh is required for this test");
+    }
+    let cmd = remote_command().replacen("sh -c ", "printf %s ", 1);
+    let out = Command::new("/bin/zsh").args(["-c", &cmd]).output().expect("zsh");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), REMOTE_SCRIPT);
+}
