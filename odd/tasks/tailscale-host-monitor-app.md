@@ -32,8 +32,8 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | T2 | S3a S5 S3i | worker | done | 1f1d708 |
 | T3 | S3b S3c S3d S3i | worker | done | 1f1d708 |
 | T3b | S3b S3i | worker | verifier: S3b unmet (B1) | 4e2dbf9 |
-| T3c | S3b S3i | worker | done (re-verify pending) | ac4e9d6 |
-| T3d | S3b | worker | pending | |
+| T3c | S3b S3i | worker | done (verifier: S3b met, S3i met) | ac4e9d6 |
+| T3d | S3b S3f | worker | in progress | |
 | T4 | S3f S3b | worker | done | 2065a37 |
 | T5 | S4 S3e S3i S6 | worker | in progress | |
 | T6 | S6 S3e S5 | inline | pending | |
@@ -72,3 +72,4 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L11** (evidence): T4 committed 2065a37: health/rates/config aligned with Panel.qml (row ids `cpu`,`mem`,`net`,`tailscale-key-expiry`…; summaryFor mutes incl. ssh-error/no-telemetry/tailnet-error; notifications "Server alert · <host>", unreachable critical). 80 tests, clippy clean. Native assess: medium, not due. Known deviations: tz-less timestamps read as UTC; last_seen localized by UI; undeserializable cache entries dropped; cadences stored in config.json. Slice boundary: 2065a37 alone.
 - **L12** (user, verbatim): "Implement the design artboard design/tailscale-host-monitor/01-source-list.html … Use the artboard as the visual spec: map its parts to the project's existing components and styles, and do not copy the artboard HTML verbatim." → chosen artboard 01-source-list; 02-pulse-cockpit and 03-fleet-inspector are alternatives. Handoff reported in_progress. Added S6; T5–T9 follow it.
 - **L13** (evidence): T3c committed ac4e9d6 (thm-core green; runner 5×, W1 test 20× clean). Native review lineage review-a886e7113db8acae approved and acknowledged; 5 advisories (R3-001/R4-001 ps-failure leaves holders alive, R3-002/R4-002 unbounded reaper threads, R3-003 probabilistic test) → T3d. Verifier re-check launched. Slice boundary: ac4e9d6 alone.
+- **L14** (evidence): verifier re-check on ac4e9d6: S3b met (B1 fixed, df-hang case too), S3i met (W1 0/100 leftovers, 20/20 test), 173 thm-core tests green, no fd/thread/process leaks. Suggestions only (reaper cap → T3d, ps cost, cosmetic 'Killed: 9'). Optional test `ssh_timeout_while_df_hangs_is_still_a_timeout` → T3d.
