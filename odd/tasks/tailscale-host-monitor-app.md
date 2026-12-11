@@ -30,7 +30,9 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | T1 | S1 S2 S4 | worker | done | 82fd675 |
 | T2 | S3a S5 S3i | worker | done | 1f1d708 |
 | T3 | S3b S3c S3d S3i | worker | done | 1f1d708 |
-| T3b | S3b S3i | worker | done (verifier pending) | 4e2dbf9 |
+| T3b | S3b S3i | worker | verifier: S3b unmet (B1) | 4e2dbf9 |
+| T3c | S3b S3i | worker | in progress | |
+| T3d | S3b | worker | pending (after T4: model field) | |
 | T4 | S3f S3b | worker | in progress | |
 | T5 | S4 S3e S3i | inline | pending | |
 | T6 | S3e S5 | inline | pending | |
@@ -44,6 +46,8 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - T2 — core: model types, `tailscale status --json` parsing, macOS CLI discovery (`/Applications/Tailscale.app/Contents/MacOS/Tailscale` fallback), bounded runner.
 - T3 — core: remote script, SSH runner, section splitter, host/disk/net/sys/container parsers (port of `backend/collect.ts` + its tests).
 - T3b — fix native-review advisories on the runner/collector: process-group kill, pipe-holder grace, keep partial vitals on timeout, per-probe `timeout 5`, per-stream overflow messages, untested paths and caps, thm-probe `--host` misuse.
+- T3c — verifier B1 (keep partial output only after `@@NET@@`), W1 (second group kill), S1 (`timeout -k 2 5`), review R1-001 (private temp dirs), R1-002/S2 (no group kill after reap), R3-002/S3 (reap zombies), R3-003 (execute the probe timeout).
+- T3d — partial-snapshot marker on the model (review R3-001/R4-001/R4-002, verifier W2), surfaced in health roll-up.
 - T4 — core: health rules and roll-up, CPU %/net rate derivation, sparkline history, config + mutes persistence.
 - T5 — app: window, tab shell, app state, refresh scheduler, dark theme.
 - T6 — app: Nodes tab.
@@ -63,3 +67,4 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L7** (evidence): T1 committed 82fd675: window opens (screenshot: tabs, Running, 10 devices · 4 online, SELF tag). Click/keys not exercised (gentle-screen needs Accessibility permission). API corrections appended to odd/notes/gpui-kit-api.md. Slice boundary: 82fd675 alone.
 - **L8** (evidence): T3b committed 4e2dbf9 (thm-core suites green, clippy clean). Escalated risk item 4 (concurrency) → independent verifier launched. Native review lineage review-7a2ce1f91c1b4ea0 approved and acknowledged; 7 advisories (R1-001 predictable test temp dir, R1-002 group kill after reap, R3-001/R4-001 partial snapshot unmarked on timeout, R3-002 zombie after kill grace, R3-003 probe timeout untested by execution, R4-002 per-probe timeout swallowed) → T3c with verifier findings. Slice boundary: 4e2dbf9 alone.
 - **L9** (design): `design/tailscale-host-monitor/` — 01-source-list, 02-pulse-cockpit, 03-fleet-inspector (TD alternatives; user chooses one to drive T5–T9). Checked: node --check OK, 20/20 headless interaction checks per artboard.
+- **L10** (evidence): independent verifier on 4e2dbf9: S3b unmet — B1 timeout after HOST but before vitals returns zero vitals with empty error (regression vs 82fd675); S3i met with W1 (fork/killpg race leaves 12/100 orphans). 10/10 test runs green, no fd/thread leaks under 20-way stress. → T3c, T3d.
