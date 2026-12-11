@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "01-source-list.html",
+  "handoffs": {
+    "01-source-list.html": {
+      "status": "sent",
+      "queued": false,
+      "sentAt": "2026-12-11T20:05:24.738Z",
+      "startedAt": null,
+      "implementedAt": null,
+      "feature": "odd/tasks/tailscale-host-monitor-app.md"
+    }
+  }
+}

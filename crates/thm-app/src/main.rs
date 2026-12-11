@@ -5,7 +5,20 @@
 extern crate gpui_kit as gpui;
 
 mod app_view;
+mod format;
+mod keys;
+// Helper libraries for the views (T6–T9); not every item has a caller yet.
+#[allow(dead_code)]
+mod privacy;
+mod queue;
+mod scheduler;
+mod sidebar;
+mod state;
+mod system;
+#[allow(dead_code)]
 mod theme;
+mod toolbar;
+mod views;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
@@ -35,6 +48,7 @@ fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
+        theme::apply(cx);
 
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
         cx.on_action(|_: &Hide, cx: &mut App| cx.hide());
@@ -52,6 +66,7 @@ fn main() {
             KeyBinding::new("alt-cmd-h", HideOthers, None),
             KeyBinding::new("cmd-m", Minimize, None),
         ]);
+        cx.bind_keys(keys::bindings());
         set_app_menus(cx);
 
         // A single-window app: closing the window quits.
@@ -65,7 +80,14 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx)),
             window_min_size: Some(size(px(960.), px(640.))),
-            titlebar: Some(TitlebarOptions { title: Some(APP_NAME.into()), ..Default::default() }),
+            // Transparent title bar: the sidebar header and toolbar draw the
+            // chrome (artboard 01) and move the window themselves.
+            titlebar: Some(TitlebarOptions {
+                title: Some(APP_NAME.into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(18.), px(19.))),
+            }),
+            app_owns_titlebar_drag: true,
             kind: WindowKind::Normal,
             ..Default::default()
         };
