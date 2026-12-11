@@ -33,13 +33,14 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | T3 | S3b S3c S3d S3i | worker | done | 1f1d708 |
 | T3b | S3b S3i | worker | verifier: S3b unmet (B1) | 4e2dbf9 |
 | T3c | S3b S3i | worker | done (verifier: S3b met, S3i met) | ac4e9d6 |
-| T3d | S3b S3f | worker | in progress | |
+| T3d | S3b S3f | worker | done (verifier: S3b met, S3f met) | 8c6920e |
+| T3e | S3b | worker | in progress | |
 | T4 | S3f S3b | worker | done | 2065a37 |
-| T5 | S4 S3e S3i S6 | worker | in progress | |
-| T6 | S6 S3e S5 | inline | pending | |
-| T7 | S6 S3e S3f | inline | pending | |
-| T8 | S6 S3e | inline | pending | |
-| T9 | S6 S3e S3g S3h | inline | pending | |
+| T5 | S4 S3e S3i S6 | worker | done | d2ae0dc |
+| T6 | S6 S3e S5 | worker | in progress | |
+| T7 | S6 S3e S3f | worker | in progress | |
+| T8 | S6 S3e | worker | in progress | |
+| T9 | S6 S3e S3g S3h | worker | in progress | |
 | T10 | S2 | inline | pending | |
 
 - TD — Three design directions in `design/tailscale-host-monitor/` (gentle-design); the chosen artboard drives T5–T9.
@@ -49,6 +50,7 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - T3b — fix native-review advisories on the runner/collector: process-group kill, pipe-holder grace, keep partial vitals on timeout, per-probe `timeout 5`, per-stream overflow messages, untested paths and caps, thm-probe `--host` misuse.
 - T3c — verifier B1 (keep partial output only after `@@NET@@`), W1 (second group kill), S1 (`timeout -k 2 5`), review R1-001 (private temp dirs), R1-002/S2 (no group kill after reap), R3-002/S3 (reap zombies), R3-003 (execute the probe timeout).
 - T3d — partial-snapshot marker; plus review-3 advisories: shared bounded reaper (R3-002/R4-002), ps-failure fallback kill when the child was not yet reaped / log it (R3-001/R4-001), deterministic test of the skip path (R3-003); on the model (review R3-001/R4-001/R4-002, verifier W2), surfaced in health roll-up.
+- T3e — remote script runs under any login shell (zsh no-match glob, dash `set -o pipefail` abort): execute it via `sh` explicitly.
 - T4 — core: health rules and roll-up, CPU %/net rate derivation, sparkline history, config + mutes persistence.
 - T5 — app: window, tab shell, app state, refresh scheduler, dark theme.
 - T6 — app: Nodes tab.
@@ -73,3 +75,5 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L12** (user, verbatim): "Implement the design artboard design/tailscale-host-monitor/01-source-list.html … Use the artboard as the visual spec: map its parts to the project's existing components and styles, and do not copy the artboard HTML verbatim." → chosen artboard 01-source-list; 02-pulse-cockpit and 03-fleet-inspector are alternatives. Handoff reported in_progress. Added S6; T5–T9 follow it.
 - **L13** (evidence): T3c committed ac4e9d6 (thm-core green; runner 5×, W1 test 20× clean). Native review lineage review-a886e7113db8acae approved and acknowledged; 5 advisories (R3-001/R4-001 ps-failure leaves holders alive, R3-002/R4-002 unbounded reaper threads, R3-003 probabilistic test) → T3d. Verifier re-check launched. Slice boundary: ac4e9d6 alone.
 - **L14** (evidence): verifier re-check on ac4e9d6: S3b met (B1 fixed, df-hang case too), S3i met (W1 0/100 leftovers, 20/20 test), 173 thm-core tests green, no fd/thread/process leaks. Suggestions only (reaper cap → T3d, ps cost, cosmetic 'Killed: 9'). Optional test `ssh_timeout_while_df_hangs_is_still_a_timeout` → T3d.
+- **L15** (evidence): T3d committed 8c6920e; verifier: S3b met, S3f met, 189 tests, stress clean; pre-existing P1 (dash aborts on `set -o pipefail`) and P2 (zsh login shell aborts on unmatched hwmon glob) → T3e. Native review START for 8c6920e failed (untracked inventory changed while T5 wrote files) — rerun after T5 commit.
+- **L16** (evidence): T5 committed d2ae0dc: shell matches artboard (sidebar glyph rows, badges, toolbar, privacy), keys exercised live (1,2,←,→,p,R,b,/,Esc), 22 tests, clippy clean. Gaps: toasts top-right vs bottom-centre, toolbar buttons ~24px vs 28px. Untested live: SSH fetch to an online Linux host (none online), notifications, window drag. View contract in crates/thm-app/src/views/mod.rs. T6–T9 launched in parallel on disjoint view files.
