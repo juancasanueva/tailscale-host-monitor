@@ -27,10 +27,11 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | ID | Specs | Route | Status | Commit |
 |----|-------|-------|--------|--------|
 | TD | S3e S4 S5 | worker (gentle-design) | in progress | |
-| T1 | S1 S2 S4 | inline | pending | |
-| T2 | S3a S5 S3i | inline/worker | pending | |
-| T3 | S3b S3c S3d S3i | inline/worker | pending | |
-| T4 | S3f S3b | inline/worker | pending | |
+| T1 | S1 S2 S4 | worker | in progress | |
+| T2 | S3a S5 S3i | worker | done | 1f1d708 |
+| T3 | S3b S3c S3d S3i | worker | done | 1f1d708 |
+| T3b | S3b S3i | worker | in progress | |
+| T4 | S3f S3b | worker | in progress | |
 | T5 | S4 S3e S3i | inline | pending | |
 | T6 | S3e S5 | inline | pending | |
 | T7 | S3e S3f | inline | pending | |
@@ -42,6 +43,7 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - T1 — Workspace scaffold; gpui-kit window opens (build proves toolchain).
 - T2 — core: model types, `tailscale status --json` parsing, macOS CLI discovery (`/Applications/Tailscale.app/Contents/MacOS/Tailscale` fallback), bounded runner.
 - T3 — core: remote script, SSH runner, section splitter, host/disk/net/sys/container parsers (port of `backend/collect.ts` + its tests).
+- T3b — fix native-review advisories on the runner/collector: process-group kill, pipe-holder grace, keep partial vitals on timeout, per-probe `timeout 5`, per-stream overflow messages, untested paths and caps, thm-probe `--host` misuse.
 - T4 — core: health rules and roll-up, CPU %/net rate derivation, sparkline history, config + mutes persistence.
 - T5 — app: window, tab shell, app state, refresh scheduler, dark theme.
 - T6 — app: Nodes tab.
@@ -57,3 +59,4 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L3** (decision, defaults chosen without asking): SSH terminal opens in Terminal.app via `osascript`; config at `~/Library/Application Support/TailscaleHostMonitor/config.json`; snapshot cache `0600` in `~/Library/Caches/TailscaleHostMonitor/`; notifications via `osascript display notification`.
 - **L4** (evidence): explorer extracted reference thresholds/roll-up/config/views/cadence into `odd/notes/reference-behavior.md` and gpui-kit 0.13 API into `odd/notes/gpui-kit-api.md`.
 - **L5** (user, verbatim): "can we do the app design with gentle-design?" → added TD; UI tasks T5–T9 wait for the chosen direction.
+- **L6** (evidence): T2+T3 committed 1f1d708 (62 tests, clippy clean, probe vs real tailnet: Running, 10 devices). Native review lineage review-d43905f771cd9fe4 approved and acknowledged; 11 advisory findings → T3b. Slice boundary: 559ef8e..1f1d708 is one review slice (~3.2k lines, port of reference + its tests).
