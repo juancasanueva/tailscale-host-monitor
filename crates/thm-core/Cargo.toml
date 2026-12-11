@@ -1,0 +1,18 @@
+[package]
+name = "thm-core"
+description = "Pure-Rust core of Tailscale Host Monitor: tailnet discovery, agentless SSH telemetry, and parsers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+# preserve_order keeps `tailscale status --json` peer maps in document order,
+# matching JavaScript `Object.values` for the device cap and stable sort ties.
+serde_json = { workspace = true, features = ["preserve_order"] }
+anyhow.workspace = true
+
+[[bin]]
+name = "thm-probe"
+path = "src/bin/thm-probe.rs"

@@ -1,0 +1,10 @@
+[package]
+name = "thm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Placeholder so the workspace resolves; T1/T5 replace this with the gpui-kit app.
+[dependencies]
