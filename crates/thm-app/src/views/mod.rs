@@ -93,13 +93,6 @@ impl Views {
     }
 }
 
-/// Placeholder panel used until a view is implemented.
-pub fn placeholder(heading: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
-    panel()
-        .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).mb(px(4.)).child(heading.into()))
-        .child(div().text_color(theme::TX2).child(detail.into()))
-}
-
 /// Panel surface (artboard `.panel`).
 pub fn panel() -> Div {
     div()

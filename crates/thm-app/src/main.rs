@@ -7,15 +7,12 @@ extern crate gpui_kit as gpui;
 mod app_view;
 mod format;
 mod keys;
-// Helper libraries for the views (T6–T9); not every item has a caller yet.
-#[allow(dead_code)]
 mod privacy;
 mod queue;
 mod scheduler;
 mod sidebar;
 mod state;
 mod system;
-#[allow(dead_code)]
 mod theme;
 mod toolbar;
 mod views;

@@ -572,9 +572,11 @@ mod tests {
         let nas = "nas.example.ts.net".to_owned();
         let mac = "studio.example.ts.net".to_owned();
         let gone = "gone.example.ts.net".to_owned();
-        let mut config = AppConfig::default();
-        config.monitored_hosts = vec![nas.clone(), mac, gone];
-        config.privacy_mode = privacy;
+        let config = AppConfig {
+            monitored_hosts: vec![nas.clone(), mac, gone],
+            privacy_mode: privacy,
+            ..AppConfig::default()
+        };
         let mut snaps = BTreeMap::new();
         snaps.insert(nas.clone(), snapshot(&nas, 2.0, "/srv/secret-media", "permission denied on nas"));
         let mut state = AppState::new(config, None, None, snaps);

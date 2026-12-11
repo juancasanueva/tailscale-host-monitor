@@ -241,18 +241,6 @@ pub fn status_word(level: Level) -> &'static str {
     }
 }
 
-/// Text fallback for the glyph shape (tooltips, plain-text contexts).
-pub fn status_symbol(level: Level) -> &'static str {
-    match level {
-        Level::Pass => "●",
-        Level::Warn => "▲",
-        Level::Fail => "■",
-        Level::Unknown => "◌",
-        Level::Idle => "⊖",
-        Level::Running => "◉",
-    }
-}
-
 /// The artboard status glyph (12-unit viewBox scaled to `size` px): pass
 /// filled circle, warn triangle, fail crossed rounded square, idle barred
 /// ring, unknown dashed ring, running ring with centre dot.
@@ -364,8 +352,6 @@ pub enum ChipKind {
     SelfNode,
     /// Muted host (dashed border).
     Muted,
-    /// Stale target / warning tone.
-    Stale,
     /// Exit node.
     Exit,
 }
@@ -375,7 +361,6 @@ pub fn chip(text: &str, kind: ChipKind) -> Div {
     let (fg, border, bg) = match kind {
         ChipKind::Plain | ChipKind::Muted => (TX2, BD2, None),
         ChipKind::SelfNode => (hex(0xbcd8ff), ACC_BD, Some(ACC_BG)),
-        ChipKind::Stale => (WARN, WARN_BD, None),
         ChipKind::Exit => (TXC, hex(0x4d3f73), None),
     };
     h_row()
@@ -439,7 +424,7 @@ pub fn h_row() -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{FAIL, hex, status_color, status_label, status_symbol};
+    use super::{FAIL, hex, status_color, status_label};
     use gpui_kit::{Hsla, rgb};
     use thm_core::health::Level;
 
@@ -456,12 +441,11 @@ mod tests {
     }
 
     #[test]
-    fn every_status_has_a_distinct_label_and_symbol() {
+    fn every_status_has_a_distinct_label() {
         let all = [Level::Pass, Level::Warn, Level::Fail, Level::Unknown, Level::Idle, Level::Running];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(status_label(*a), status_label(*b));
-                assert_ne!(status_symbol(*a), status_symbol(*b));
             }
         }
         assert_eq!(status_label(Level::Pass), "OK");
