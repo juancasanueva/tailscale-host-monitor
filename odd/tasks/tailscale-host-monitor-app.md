@@ -26,7 +26,7 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 
 | ID | Specs | Route | Status | Commit |
 |----|-------|-------|--------|--------|
-| TD | S3e S4 S5 | worker (gentle-design) | in progress | |
+| TD | S3e S4 S5 | worker (gentle-design) | awaiting choice | |
 | T1 | S1 S2 S4 | worker | done | 82fd675 |
 | T2 | S3a S5 S3i | worker | done | 1f1d708 |
 | T3 | S3b S3c S3d S3i | worker | done | 1f1d708 |
@@ -62,3 +62,4 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L6** (evidence): T2+T3 committed 1f1d708 (62 tests, clippy clean, probe vs real tailnet: Running, 10 devices). Native review lineage review-d43905f771cd9fe4 approved and acknowledged; 11 advisory findings → T3b. Slice boundary: 559ef8e..1f1d708 is one review slice (~3.2k lines, port of reference + its tests).
 - **L7** (evidence): T1 committed 82fd675: window opens (screenshot: tabs, Running, 10 devices · 4 online, SELF tag). Click/keys not exercised (gentle-screen needs Accessibility permission). API corrections appended to odd/notes/gpui-kit-api.md. Slice boundary: 82fd675 alone.
 - **L8** (evidence): T3b committed 4e2dbf9 (thm-core suites green, clippy clean). Escalated risk item 4 (concurrency) → independent verifier launched. Native review lineage review-7a2ce1f91c1b4ea0 approved and acknowledged; 7 advisories (R1-001 predictable test temp dir, R1-002 group kill after reap, R3-001/R4-001 partial snapshot unmarked on timeout, R3-002 zombie after kill grace, R3-003 probe timeout untested by execution, R4-002 per-probe timeout swallowed) → T3c with verifier findings. Slice boundary: 4e2dbf9 alone.
+- **L9** (design): `design/tailscale-host-monitor/` — 01-source-list, 02-pulse-cockpit, 03-fleet-inspector (TD alternatives; user chooses one to drive T5–T9). Checked: node --check OK, 20/20 headless interaction checks per artboard.

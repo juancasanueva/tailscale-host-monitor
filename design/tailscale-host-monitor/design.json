@@ -1,0 +1,28 @@
+{
+  "title": "Tailscale Host Monitor — main window",
+  "brief": "Native macOS (non-menu-bar) dark main window for a homelab/ops user who manages Tailscale machines and asks 'is everything OK over there?'. Four views — Host cockpit, Fleet matrix, Nodes manager, About — with pass/warn/fail/unknown/idle carried by glyph shape + text, privacy mask (P), and only gpui-kit-buildable primitives (flat surfaces, borders, rounded rects, arcs, polylines). Each artboard switches views in-page; deep links: #view=fleet|nodes|about, #host=<name>, #priv=1, #q=<search>, #sort=alerts.",
+  "feature": "odd/tasks/tailscale-host-monitor-app.md",
+  "artboards": [
+    {
+      "file": "01-source-list.html",
+      "title": "Source list (Mac sidebar + cockpit)",
+      "tradeoff": "Most Mac-native: every monitored host is one click away in a persistent sidebar with status glyphs, and the cockpit leads with an actionable alert list. Costs ~236 px of width on every view, and fleet comparison lives behind a separate Fleet page.",
+      "width": 1280,
+      "height": 820
+    },
+    {
+      "file": "02-pulse-cockpit.html",
+      "title": "Pulse cockpit (faithful to the reference)",
+      "tradeoff": "Closest to omarchy-server-status: segmented Host|Fleet|Nodes|About tabs, host chip rail, gauge-forward instrument cards, failed-units banner, alerts shown in place as tinted borders. Familiar and glanceable, but alerts are scattered across cards instead of listed, and the chip rail wraps past ~10 hosts.",
+      "width": 1280,
+      "height": 820
+    },
+    {
+      "file": "03-fleet-inspector.html",
+      "title": "Fleet-first matrix + inspector",
+      "tradeoff": "Answers 'is everything OK?' for the whole fleet first: alert-sorted matrix with each host's top issue, status filter chips, and a condensed host cockpit in a right inspector. Best for triage across many hosts; the per-host view is denser and narrower (420 px), and the matrix columns get tight beside it.",
+      "width": 1280,
+      "height": 820
+    }
+  ]
+}

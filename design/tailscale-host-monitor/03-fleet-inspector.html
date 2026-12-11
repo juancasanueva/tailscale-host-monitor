@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03 · Fleet + inspector — Tailscale Host Monitor</title>
+<style>
+/*@shared-css*/
+:root{color-scheme:dark;--bg:#111318;--side:#16191f;--s1:#1a1e26;--s2:#212631;--s3:#2b313d;--bd:#2a303b;--bd2:#3b4353;--tx:#e8ebf1;--tx2:#b3bbc8;--tx3:#8f98a8;--acc:#7cb4ff;--acc-bg:#1b2940;--acc-bd:#36578d;--pass:#5dd39e;--warn:#f5b94d;--fail:#ff7373;--unk:#a3abb9;--idle:#8fb0d6;--pass-bg:#15291f;--warn-bg:#2d2412;--fail-bg:#34191b;--unk-bg:#23272f;--idle-bg:#1b2533;--txc:#c3a6ff;--sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Helvetica,Arial,sans-serif;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Monaco,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--tx);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
+input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-radius:5px}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.num{font-variant-numeric:tabular-nums}
+.sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.g{flex:none;vertical-align:-1px}
+.c-pass{color:var(--pass)}.c-warn{color:var(--warn)}.c-fail{color:var(--fail)}.c-unknown{color:var(--unk)}.c-idle{color:var(--idle)}
+.tag{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:5px;font:650 10.5px/1 var(--sans);letter-spacing:.06em;text-transform:uppercase;border:1px solid transparent;white-space:nowrap}
+.tag.st-pass{color:var(--pass);background:var(--pass-bg);border-color:#285c41}
+.tag.st-warn{color:var(--warn);background:var(--warn-bg);border-color:#65501f}
+.tag.st-fail{color:var(--fail);background:var(--fail-bg);border-color:#6e2a2d}
+.tag.st-unknown{color:var(--unk);background:var(--unk-bg);border-color:#4a515e;border-style:dashed}
+.tag.st-idle{color:var(--idle);background:var(--idle-bg);border-color:#33465f}
+.chip{display:inline-flex;align-items:center;height:17px;padding:0 6px;border-radius:4px;font:700 9.5px/1 var(--sans);letter-spacing:.07em;text-transform:uppercase;border:1px solid var(--bd2);color:var(--tx2);white-space:nowrap;flex:none}
+.chip.self{color:#bcd8ff;border-color:var(--acc-bd);background:var(--acc-bg)}
+.chip.muted{border-style:dashed}
+.chip.stale{color:var(--warn);border-color:#65501f}
+.chip.exit{color:var(--txc);border-color:#4d3f73}
+.bar{display:block;height:5px;border-radius:3px;background:var(--s3);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:3px;background:var(--unk)}
+.bar.st-pass i{background:var(--pass)}.bar.st-warn i{background:var(--warn)}.bar.st-fail i{background:var(--fail)}
+.btn{height:28px;display:inline-flex;align-items:center;gap:6px;padding:0 11px;border-radius:6px;border:1px solid var(--bd2);background:var(--s2);color:var(--tx);font-size:12.5px;font-weight:500;white-space:nowrap}
+.btn:hover{background:var(--s3)}
+.btn.sm{height:24px;padding:0 9px;font-size:12px}
+.btn.danger{color:#ffc0c0;border-color:#74303a;background:#2a1517}
+.btn.danger:hover{background:#3a1c1f}
+.btn[aria-pressed="true"]{background:var(--acc-bg);border-color:var(--acc-bd);color:#d6e7ff}
+[aria-disabled="true"]{opacity:.5;cursor:not-allowed}
+.ib{width:28px;height:28px;display:inline-grid;place-items:center;border-radius:6px;color:var(--tx2);border:1px solid transparent;flex:none}
+.ib:hover{background:var(--s3);color:var(--tx)}
+.ib[aria-pressed="true"]{color:var(--warn);border-color:#65501f}
+.seg{display:inline-flex;padding:2px;border-radius:7px;background:var(--s1);border:1px solid var(--bd);gap:2px;flex:none}
+.seg button{height:24px;padding:0 10px;border-radius:5px;color:var(--tx2);font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.seg button:hover{color:var(--tx);background:var(--s2)}
+.seg button[aria-pressed="true"],.seg button[aria-current="page"]{background:var(--s3);color:var(--tx);box-shadow:inset 0 0 0 1px var(--bd2)}
+.n{font:500 11px var(--mono);color:var(--tx3)}
+.pill{height:24px;padding:0 9px;border-radius:12px;border:1px solid var(--bd);color:var(--tx2);font-size:12px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.pill:hover{color:var(--tx);border-color:var(--bd2)}
+.pill[aria-pressed="true"]{background:var(--acc-bg);border-color:var(--acc-bd);color:#d6e7ff}
+.pill[aria-pressed="true"] .n{color:#a9c8f5}
+.mute{height:24px;padding:0 8px;border-radius:5px;font:650 10.5px var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--tx3);border:1px solid var(--bd);white-space:nowrap}
+.mute:hover{color:var(--tx);border-color:var(--bd2)}
+.mute[aria-pressed="true"]{color:var(--tx);background:var(--s3);border-style:dashed;border-color:var(--bd2)}
+.sw{width:40px;height:28px;display:inline-grid;place-items:center;flex:none}
+.sw .trk{width:32px;height:18px;border-radius:9px;background:var(--s3);border:1px solid var(--bd2);position:relative;display:block}
+.sw .trk i{position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--tx2);transition:left .12s}
+.sw[aria-checked="true"] .trk{background:#2f6fd6;border-color:#5b93ee}
+.sw[aria-checked="true"] .trk i{left:16px;background:#fff}
+.rt{font:600 10.5px var(--mono);color:var(--tx2);background:var(--s2);border:1px solid var(--bd);padding:1px 5px;border-radius:4px}
+.meta{font-weight:400;color:var(--tx3);font-size:11.5px}
+.thr{color:var(--tx3);font-size:11px;white-space:nowrap}
+.na{color:var(--tx3)}
+.spark{display:block;width:100%;color:var(--acc)}
+.spark .sl{fill:none;stroke:currentColor;stroke-width:1.6;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.spark .sa{fill:currentColor;opacity:.10}
+.spark .rx{stroke:var(--acc)}.spark .tx{stroke:var(--txc);stroke-dasharray:4 3}
+.spark.mem{color:var(--txc)}
+.ring{display:block}
+.rw{position:relative;flex:none}
+.rc{position:absolute;inset:0;display:grid;place-content:center;text-align:center;line-height:1.1}
+.rc b{font-size:19px;font-weight:650;font-variant-numeric:tabular-nums}
+.rc span{font-size:9.5px;color:var(--tx3);text-transform:uppercase;letter-spacing:.09em;margin-top:2px}
+.ic{display:block;flex:none}
+.masked{font-family:var(--mono);color:#cdd3de}
+.legend{display:flex;gap:14px;font-size:11px;color:var(--tx3)}
+.legend .ln{display:inline-block;width:16px;height:0;border-top:2px solid var(--acc);vertical-align:3px;margin-right:5px}
+.legend .ln.tx{border-top:2px dashed var(--txc)}
+kbd{font:600 11px/1 var(--mono);padding:3px 6px;border:1px solid var(--bd2);border-bottom-width:2px;border-radius:5px;background:var(--s2);color:var(--tx);white-space:nowrap}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#262b36;border:1px solid var(--bd2);padding:8px 14px;border-radius:8px;opacity:0;transition:opacity .15s;pointer-events:none;font-size:12.5px;z-index:9;max-width:70vw}
+.toast.show{opacity:1}
+.skel{background:var(--s2);border-radius:6px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+/*@end-shared-css*/
+
+/* ---- 03 · fleet-first + inspector ---- */
+.app{display:flex;flex-direction:column;height:100vh}
+.tb{height:52px;flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px;padding:0 14px 0 18px;border-bottom:1px solid var(--bd);background:var(--side)}
+.tb .l{display:flex;align-items:center;gap:14px;min-width:0}
+.lights{display:flex;gap:8px;flex:none}
+.lights i{width:12px;height:12px;border-radius:50%;background:#ff5f57}
+.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.brand{min-width:0;line-height:1.25}
+.brand h1{margin:0;font-size:13px;font-weight:650;display:flex;gap:8px;align-items:center;white-space:nowrap}
+.brand>span{display:block;font-size:11.5px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tb .r{display:flex;justify-content:flex-end;gap:6px;align-items:center}
+.tb .seg button{height:26px;padding:0 14px;font-size:12.5px}
+.body{flex:1;display:flex;min-height:0;position:relative}
+.matrix{flex:1;min-width:0;overflow:auto;padding:12px 16px 16px;display:flex;flex-direction:column;gap:10px}
+.matrix:focus{outline:none}
+.mbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sfil{display:flex;gap:6px;flex-wrap:wrap}
+.sbtn{height:28px;display:inline-flex;align-items:center;gap:6px;padding:0 10px;border-radius:7px;border:1px solid var(--bd);background:var(--s1);font-size:12px;color:var(--tx2)}
+.sbtn b{color:var(--tx);font-variant-numeric:tabular-nums}
+.sbtn:hover{border-color:var(--bd2);color:var(--tx)}
+.sbtn[aria-pressed="true"]{background:var(--acc-bg);border-color:var(--acc-bd);color:#d6e7ff}
+.mbar .sortl{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--tx3)}
+.mx{width:100%;border-collapse:collapse;table-layout:fixed}
+.mx th{font-size:10px;font-weight:650;color:var(--tx3);text-align:left;padding:6px 10px;letter-spacing:.05em;white-space:nowrap;text-transform:uppercase;border-bottom:1px solid var(--bd2);position:sticky;top:-12px;background:var(--bg);z-index:1}
+.mx td{padding:8px 10px;border-bottom:1px solid var(--bd);vertical-align:middle;height:58px}
+.mx tbody tr{cursor:pointer}
+.mx tbody tr:hover td{background:#171b22}
+.mx tr.sel td{background:var(--acc-bg)!important}
+.mx tr.sel td:first-child{box-shadow:inset 3px 0 0 var(--acc)}
+.hc{display:flex;gap:10px;align-items:center;min-width:0}.hc>div{min-width:0;flex:1}
+.hn{display:flex;align-items:center;gap:6px;min-width:0}
+.lnk{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lnk:hover{text-decoration:underline}
+.hs{font-size:11.5px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.more2{color:var(--tx3)}
+.mv{font:650 12.5px var(--mono);display:flex;justify-content:space-between;align-items:baseline;margin-bottom:5px}
+.mv small{font:400 10.5px var(--sans);color:var(--tx3)}
+.r{text-align:right}
+.mempty{padding:28px;text-align:center;color:var(--tx2);border:1px dashed var(--bd2);border-radius:10px;display:grid;gap:10px;justify-items:center}
+.mempty p{margin:0}
+.hint{font-size:11.5px;color:var(--tx3);margin:0}
+/* inspector */
+.insp{width:420px;flex:none;border-left:1px solid var(--bd);background:var(--side);display:flex;flex-direction:column;min-height:0}
+.ih{padding:12px 16px 10px;border-bottom:1px solid var(--bd);flex:none}
+.ih1{display:flex;align-items:center;gap:8px}
+.ih1 h2{margin:0;font:650 16px var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ih1 .close{margin-left:auto}
+.isub{font-size:11.5px;color:var(--tx3);margin:2px 0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iact{display:flex;gap:6px;flex-wrap:wrap}
+.iscroll{flex:1;overflow:auto;padding:12px 16px 16px;display:flex;flex-direction:column;gap:14px}
+.isec h3{margin:0 0 6px;font-size:11px;font-weight:650;color:var(--tx3);letter-spacing:.07em;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+.isec h3 .meta{margin-left:auto;text-transform:none;letter-spacing:0}
+.ial{list-style:none;margin:0;padding:0;border:1px solid var(--bd);border-radius:9px;background:var(--s1)}
+.ial.st-warn{border-color:#65501f;background:#1c1912}.ial.st-fail{border-color:#6e2a2d;background:#1f1518}
+.ial li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:9px;align-items:center;padding:5px 8px 5px 10px;border-top:1px solid #ffffff0d;min-height:36px}
+.ial li:first-child{border-top:0}
+.ial li.is-muted .at{color:var(--tx3)}
+.at{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.calm{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--bd);border-radius:9px;background:var(--s1);font-size:12.5px}
+.ifacts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px;margin:0}
+.ifacts dt{font-size:11px;color:var(--tx3)}
+.ifacts dd{margin:2px 0 0;font-weight:550;display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iv{display:grid;gap:6px}
+.ivc.r3{display:grid;grid-template-columns:56px minmax(0,1fr) 128px;gap:12px;align-items:center;padding:8px 10px}
+.ivc{border:1px solid var(--bd);border-radius:9px;background:var(--s1);padding:10px;min-width:0}
+.ivc .top{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.ivc .rc b{font-size:14px}
+.ivc .rc span{font-size:8.5px}
+.ivt{min-width:0;font-size:11.5px;color:var(--tx3);line-height:1.35}
+.ivt .mono{color:var(--tx);font-size:12.5px;font-weight:600}
+.ivn{grid-column:1/-1;display:grid;grid-template-columns:auto 1fr;gap:4px 14px;align-items:center}
+.ivn .vals{display:grid;gap:2px;font:600 12.5px var(--mono)}
+.ivn .vals span{display:block}
+.idisks{list-style:none;margin:0;padding:0}
+.idisks li{display:grid;grid-template-columns:14px minmax(0,140px) minmax(0,1fr) 36px 62px;gap:9px;align-items:center;min-height:36px;border-top:1px solid var(--bd)}
+.idisks li:first-child{border-top:0}
+.dm{font:600 12.5px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dm .more{color:var(--acc);font-size:11px}
+.pct{text-align:right;font:650 12px var(--mono)}
+.iwl{list-style:none;margin:6px 0 0;padding:0}
+.iwl li{display:grid;grid-template-columns:14px minmax(0,1fr) 54px 36px 62px;gap:9px;align-items:center;min-height:38px;border-top:1px solid var(--bd)}
+.iwl li:first-child{border-top:0}
+.iwl li.is-muted .wn{color:var(--tx3)}
+.wn{font:600 12.5px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wd{font-size:11px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pills{display:flex;gap:5px;flex-wrap:wrap}
+.istate{border:1px solid var(--bd);border-radius:9px;background:var(--s1);padding:14px;display:grid;gap:8px}
+.istate.st-fail{border-color:#6e2a2d}
+.istate h3{margin:0;font-size:13.5px;display:flex;align-items:center;gap:8px}
+.istate p{margin:0;color:var(--tx2);font-size:12.5px}
+.istate .row{display:flex;gap:8px}
+.inote{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--tx2);border:1px dashed var(--bd2);border-radius:9px;padding:7px 10px}
+/* nodes */
+.full{flex:1;overflow:auto;padding:14px 20px 20px;display:flex;flex-direction:column;gap:12px}
+.full:focus{outline:none}
+.nbar{display:flex;gap:10px;align-items:center}
+.search{flex:1;display:flex;align-items:center;gap:8px;height:32px;padding:0 6px 0 10px;border:1px solid var(--bd2);border-radius:8px;background:var(--s1);color:var(--tx3)}
+.search:focus-within{outline:2px solid var(--acc);outline-offset:1px}
+.search input{flex:1;background:none;border:0;outline:0;color:var(--tx);font-size:13px;min-width:0;height:100%}
+.search input::placeholder{color:var(--tx3)}
+.count{margin:0;color:var(--tx3);font-size:11.5px}
+.grp h2{margin:0 0 4px;font-size:12px;font-weight:650;display:flex;align-items:center;gap:8px;padding:0 4px}
+.grp h2 .meta{font-weight:400}
+.grp.stale h2{color:#ffc0c0}
+.nl{list-style:none;margin:0;padding:0;border:1px solid var(--bd);border-radius:10px;background:var(--s1);overflow:hidden}
+.grp.stale .nl{border-color:#6e2a2d;background:#21161a}
+.nrow{display:grid;grid-template-columns:44px minmax(0,1.3fr) minmax(0,1fr) 130px minmax(0,1fr) 150px;gap:10px;align-items:center;padding:6px 12px 6px 6px;border-top:1px solid var(--bd);min-height:48px}
+.nrow:first-child{border-top:0}
+.nrow .nm{font:600 12.5px var(--mono);display:flex;align-items:center;gap:6px;min-width:0}
+.nrow .nm>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nrow .sub{font-size:11px;color:var(--tx3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.srow3{display:flex;align-items:center;gap:12px;padding:8px 12px;min-height:44px}
+.srow3 .why{flex:1;color:var(--tx2);font-size:12px}
+.empty{border:1px dashed var(--bd2);border-radius:10px;padding:32px;text-align:center;color:var(--tx2);display:grid;gap:12px;justify-items:center}
+.empty p{margin:0}
+/* about */
+.aboutw{max-width:920px;width:100%;margin:8px auto 0;display:grid;gap:12px}
+.acard{border:1px solid var(--bd);border-radius:12px;background:var(--s1);padding:20px 22px}
+.ahead{display:flex;gap:18px;align-items:center}
+.ahead svg{flex:none}
+.ahead h2{margin:0;font-size:18px}
+.ahead p{margin:4px 0 0;color:var(--tx2)}
+.acols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.alist{margin:0;display:grid;gap:0}
+.alist>div{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--bd)}
+.alist>div:first-child{border-top:0;padding-top:0}
+.alist dt{color:var(--tx3)}
+.alist dd{margin:0;text-align:right;font-weight:600}
+.alist dd span{display:block;font-weight:400;font-size:11.5px;color:var(--tx3)}
+.acard h3{margin:0 0 10px;font-size:12px;font-weight:650;color:var(--tx3);letter-spacing:.07em;text-transform:uppercase}
+.keys{width:100%;border-collapse:collapse}
+.keys td{padding:6px 0;border-top:1px solid var(--bd)}
+.keys tr:first-child td{border-top:0;padding-top:0}
+.keys td:first-child{width:104px}
+@media (max-width:1120px){
+ .insp{position:absolute;right:0;top:0;bottom:0;z-index:5;width:min(452px,92vw)}
+ .tb{grid-template-columns:minmax(0,1fr) auto}.tb .r{grid-column:1/-1;display:none}
+ .nrow{grid-template-columns:44px minmax(0,1fr) 130px}.nrow>.c-os,.nrow>.c-tags,.nrow>.c-pres{display:none}
+ .acols{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="tb" id="tb"></header>
+  <div class="body" id="body"></div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script>
+/*@shared-js*/
+'use strict';
+const TN='tail4b2e9.ts.net',NOW='14:32:08',DAEMON='1.104.2',APPV='1.0.0';
+function walk(seed,end,amp,lo=0,hi=100){let s=seed*7919+13;const r=()=>(s=(s*16807)%2147483647)/2147483647;const a=[];let v=end;for(let i=0;i<24;i++){a.unshift(+v.toFixed(2));v=Math.min(hi,Math.max(lo,v+(r()-.5)*amp));}return a;}
+const W=(name,rt,state,detail,cpu=null,mem=null)=>({name,rt,state,detail,cpu,mem});
+const D=(mount,more,fs,used,total,pct)=>({mount,more,fs,used,total,pct});
+const HOSTS={
+'proxmox-01':{ip:'100.101.12.4',kind:'Linux server',os:'Debian GNU/Linux 12 (bookworm) · Proxmox VE 8.2',osShort:'Debian 12 · PVE 8.2',kernel:'6.8.12-4-pve',linux:true,online:true,tags:['tag:server','tag:homelab'],link:{kind:'direct',rtt:12},key:{days:142},
+ snap:{uptime:'37d 4h',temp:58,cpu:{pct:38,cores:16,load:[4.10,3.62,3.20],hist:walk(11,38,14)},mem:{used:41.2,total:64,swapUsed:0.2,swapTotal:8,hist:walk(12,64,5)},net:{rx:4.8,tx:1.2,rxH:walk(13,4.8,3,0,60),txH:walk(14,1.2,1.2,0,60)},
+ disks:[D('rpool',6,'zfs','1.6 TiB','3.6 TiB',44),D('/boot/efi',0,'vfat','62 MiB','511 MiB',12)],failed:[],
+ workloads:[W('home-assistant','pve','running','VM 101 · 2 vCPU · 4 GiB',6,'3.1 GiB'),W('win11-gaming','pve','exited','VM 102 · 8 vCPU · stopped'),W('unifi','lxc','running','CT 201 · up 37d',3,'1.2 GiB'),W('paperless-ngx','lxc','running','CT 202 · up 37d',2,'1.8 GiB'),W('adguard-test','lxc','exited','CT 203 · stopped')]}},
+'nas':{ip:'100.88.41.17',kind:'Linux server',os:'TrueNAS SCALE 24.10.1 (Debian 12)',osShort:'TrueNAS SCALE 24.10',kernel:'6.6.44-production+truenas',linux:true,online:true,tags:['tag:server','tag:storage'],link:{kind:'direct',rtt:9},key:{days:null},mutes:['container-docker-nextcloud-cron'],
+ snap:{uptime:'12d 19h',temp:47,cpu:{pct:22,cores:8,load:[2.10,1.84,1.66],hist:walk(21,22,16)},mem:{used:18.9,total:32,swapUsed:0,swapTotal:2,hist:walk(22,59,5)},net:{rx:38.2,tx:41.7,rxH:walk(23,38.2,14,0,60),txH:walk(24,41.7,14,0,60)},
+ disks:[D('vault',4,'zfs','22.6 TiB','29.0 TiB',78),D('scratch',1,'zfs','0.7 TiB','1.8 TiB',41),D('boot-pool',2,'zfs','2.1 GiB','23.5 GiB',9)],failed:['zfs-scrub-monthly@vault.service'],
+ workloads:[W('jellyfin','docker','running','Up 6 days · healthy · 1 stream',31,'2.1 GiB'),W('immich-server','docker','running','Up 6 days',8,'1.4 GiB'),W('immich-machine-learning','docker','running','Up 6 days',2,'3.6 GiB'),W('immich-postgres','docker','running','Up 6 days · healthy',1,'412 MiB'),W('syncthing','docker','running','Up 12 days',1,'96 MiB'),W('nextcloud-cron','docker','exited','Exited (1) 3 hours ago'),W('ubuntu-builder','kvm','running','libvirt · 4 vCPU · 8 GiB',4,'8 GiB')]}},
+'vps-fra-1':{ip:'100.71.9.120',kind:'Linux server',os:'Ubuntu 24.04.1 LTS',kernel:'6.8.0-49-generic',linux:true,online:true,tags:['tag:server','tag:public'],link:{kind:'derp',region:'fra',rtt:46},key:{days:9},
+ snap:{uptime:'84d 2h',temp:null,cpu:{pct:14,cores:2,load:[0.62,0.48,0.40],hist:walk(31,14,10)},mem:{used:2.6,total:4,swapUsed:0.4,swapTotal:1,hist:walk(32,65,4)},net:{rx:0.82,tx:1.9,rxH:walk(33,0.82,0.8,0,8),txH:walk(34,1.9,1,0,8)},
+ disks:[D('/',0,'ext4','46 GiB','75 GiB',61),D('/boot',0,'ext4','182 MiB','1 GiB',18)],failed:[],
+ workloads:[W('traefik','docker','running','Up 21 days',1,'48 MiB'),W('vaultwarden','docker','running','Up 21 days · healthy',0,'62 MiB'),W('uptime-kuma','docker','running','Up 21 days',2,'118 MiB'),W('umami','docker','unhealthy','Up 3 hours · unhealthy',4,'210 MiB'),W('umami-db','docker','running','Up 21 days · healthy',1,'160 MiB')]}},
+'pihole':{ip:'100.64.3.8',kind:'Linux server',os:'Raspberry Pi OS 12 (bookworm) arm64',osShort:'Raspberry Pi OS 12',kernel:'6.6.51+rpt-rpi-v8',linux:true,online:true,tags:['tag:dns'],link:{kind:'direct',rtt:6},key:{days:null},
+ snap:{uptime:'96d 11h',temp:51,cpu:{pct:4,cores:4,load:[0.08,0.06,0.02],hist:walk(41,4,4)},mem:{used:0.62,total:3.7,swapUsed:0,swapTotal:0.5,hist:walk(42,17,2)},net:{rx:0.042,tx:0.038,rxH:walk(43,0.042,0.03,0,1),txH:walk(44,0.038,0.03,0,1)},
+ disks:[D('/',1,'ext4','9.8 GiB','29 GiB',34)],failed:[],
+ workloads:[W('pihole','podman','running','Up 96 days · healthy',1,'88 MiB'),W('unbound','podman','running','Up 96 days',0,'24 MiB')]}},
+'dev-box':{ip:'100.77.201.9',kind:'Linux host',os:'Linux',kernel:null,linux:true,online:true,tags:[],link:{kind:'direct',rtt:21},key:{days:63},snap:null,queue:'Queued · startup scan 5/6'},
+'backup-pi':{ip:'100.64.3.21',kind:'Linux server',os:'Raspberry Pi OS 12 (bookworm) arm64',osShort:'Raspberry Pi OS 12',kernel:'6.6.51+rpt-rpi-v8',linux:true,online:false,lastSeen:'2d 6h ago',cachedAt:'9 Dec 08:12',tags:['tag:backup'],link:{kind:'direct',rtt:null},key:{days:null},
+ snap:{uptime:'41d 2h',temp:49,cpu:{pct:3,cores:4,load:[0.12,0.10,0.09],hist:walk(51,3,3)},mem:{used:0.9,total:3.7,swapUsed:0,swapTotal:0.5,hist:walk(52,24,2)},net:{rx:0.02,tx:0.01,rxH:walk(53,0.02,0.02,0,1),txH:walk(54,0.01,0.02,0,1)},
+ disks:[D('/mnt/backup',0,'ext4','2.6 TiB','3.6 TiB',71),D('/',1,'ext4','6.1 GiB','29 GiB',21)],failed:[],
+ workloads:[W('restic-rest-server','docker','running','Up 41 days',1,'34 MiB')]}},
+'macbook-pro':{ip:'100.115.7.2',kind:'Mac',os:'macOS 15.2 Sequoia',kernel:null,linux:false,online:true,self:true,tags:[],link:{kind:'self'},key:{days:38},snap:null},
+'old-nuc':{ip:null,kind:'Unknown',os:'—',kernel:null,linux:true,online:false,stale:true,tags:[],link:{kind:'none'},key:null,snap:null},
+'iphone':{ip:'100.92.10.33',kind:'iPhone',os:'iOS 18.2',linux:false,online:true,tags:[],link:{kind:'direct',rtt:38},key:{days:112},snap:null},
+'ipad':{ip:'100.92.10.61',kind:'iPad',os:'iPadOS 18.1',linux:false,online:false,lastSeen:'5d ago',tags:[],link:{kind:'direct',rtt:null},key:{days:112},snap:null},
+'win-gaming':{ip:'100.80.3.14',kind:'Windows',os:'Windows 11 24H2',linux:false,online:true,tags:[],link:{kind:'direct',rtt:4},key:{days:77},snap:null},
+'apple-tv':{ip:'100.80.3.40',kind:'Apple TV',os:'tvOS 18.2',linux:false,online:true,exitNode:true,tags:['tag:exitnode'],link:{kind:'direct',rtt:5},key:{days:null},snap:null},
+'k3s-worker-2':{ip:'100.99.4.12',kind:'Linux server',os:'Ubuntu 22.04.5 LTS',kernel:null,linux:true,online:false,lastSeen:'19d ago',tags:['tag:k8s'],link:{kind:'direct',rtt:null},key:{days:null},snap:null}
+};
+const NODE_ORDER=['macbook-pro','proxmox-01','nas','vps-fra-1','pihole','dev-box','backup-pi','iphone','ipad','win-gaming','apple-tv','k3s-worker-2'];
+for(const [n,h] of Object.entries(HOSTS)){h.name=n;h.dns=h.stale?null:n+'.'+TN;h.mutes=new Set(h.mutes||[]);}
+const S={order:['proxmox-01','nas','vps-fra-1','pihole','dev-box','backup-pi','macbook-pro','old-nuc'],mutedHosts:new Set(['backup-pi']),priv:false};
+const hosts=()=>S.order.map(n=>HOSTS[n]);
+const monitored=n=>S.order.includes(n);
+const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const LVL={fail:0,warn:1,unknown:2,pass:3,idle:4};
+const LABEL={pass:'OK',warn:'Warn',fail:'Fail',unknown:'Unknown',idle:'Idle'};
+const WORD={pass:'OK',warn:'warning',fail:'failing',unknown:'unknown',idle:'idle'};
+const COLOR={pass:'pass',warn:'warn',fail:'fail',unknown:'unk',idle:'idle'};
+const RT={docker:'Docker',podman:'Podman',kvm:'KVM',pve:'PVE',lxc:'LXC'};
+const SORTL={order:'Order',alerts:'Alerts',cpu:'CPU',ram:'RAM',disk:'Disk'};
+const NFL=[['all','All'],['selected','Selected'],['online','Online'],['linux','Linux'],['other','Other']];
+const SHORTCUTS=[['1 – 9','Select monitored host'],['← / →','Previous / next view'],['r','Refresh selected host'],['R','Refresh every host'],['T','Open SSH in Terminal'],['B','Run btop › htop › top over SSH'],['P','Toggle privacy mask'],['/','Search nodes'],['E','Open config.json'],['Esc','Back to Host']];
+function lvl(f,w,x){if(f==null||!isFinite(f))return'unknown';return f>=x?'fail':f>=w?'warn':'pass';}
+const fmt=(n,d=1)=>n==null?'—':(+n).toFixed(d);
+const fmtRate=v=>v==null?'—':v<1?Math.round(v*1000)+' KB/s':v.toFixed(1)+' MB/s';
+const wlId=w=>`container-${w.rt||'docker'}-${w.name}`;
+const diskId=d=>`disk-${d.mount}`;
+function wlLevel(w){switch(w.state){case'unhealthy':case'restarting':case'oom':return'fail';case'paused':return'warn';case'exited':return(w.rt==='pve'||w.rt==='lxc')?'idle':'warn';case'running':return'pass';default:return'unknown';}}
+function wlState(w){const l=wlLevel(w);return l==='pass'?'running':l==='idle'?'idle':w.state;}
+const isVM=w=>w.rt==='kvm'||w.rt==='pve';
+const liveSnap=h=>h.online&&!h.stale?h.snap:null;
+function cpuRatio(h){const c=h.snap&&h.snap.cpu;return c&&c.cores?c.load[1]/c.cores:null;}
+const cpuLevel=h=>lvl(cpuRatio(h),.7,1);
+function memFrac(h){const m=h.snap&&h.snap.mem;return m?m.used/m.total:null;}
+const memPct=h=>Math.round(memFrac(h)*100);
+const memLevel=h=>lvl(memFrac(h),.75,.85);
+const diskLevel=d=>lvl(d.pct/100,.7,.8);
+/* privacy mask */
+const ALIAS=new Map();
+function alias(kind,v,prefix){const k=kind+'|'+v;if(!ALIAS.has(k)){let n=0;for(const key of ALIAS.keys())if(key.startsWith(kind+'|'))n++;ALIAS.set(k,`${prefix}-${String(n+1).padStart(2,'0')}`);}return ALIAS.get(k);}
+[...NODE_ORDER,'old-nuc'].forEach(n=>alias('host',n,'host'));
+function maskText(v,kind){switch(kind){case'host':return alias('host',v,'host');case'ip':return'100.•••.•••.•••';case'dns':return alias('host',v.split('.')[0],'host')+'.••••.ts.net';case'tailnet':return'••••••.ts.net';case'mount':return v.startsWith('/')?'/'+alias('mount',v,'mnt'):alias('mount',v,'pool');case'wl':return alias('wl',v,'workload');case'unit':return alias('unit',v,'unit')+'.service';default:return'•••••';}}
+function m(v,kind){if(v==null)return'—';if(!S.priv)return esc(v);return`<span class="masked" title="Hidden by privacy mode">${esc(maskText(v,kind))}</span>`;}
+const ph=n=>S.priv?maskText(n,'host'):n;
+/* health */
+function isMuted(h,id){for(const p of h.mutes){if(p===id)return true;if(p.endsWith('*')&&p!=='*'&&id.startsWith(p.slice(0,-1)))return true;}return false;}
+function checks(h){const c=[];const add=(id,level,text,thr='')=>c.push({id,level,text,thr,muted:isMuted(h,id)});
+ if(h.stale){add('not-on-tailnet','fail',`${m(h.name,'host')} is not on the tailnet`);return c;}
+ if(!h.online)add('tailscale-status','fail',`Offline · last seen ${esc(h.lastSeen)}`);
+ else if(h.link.kind==='derp')add('tailscale-link','warn',`Relayed through DERP ${esc(h.link.region)} — no direct path`);
+ if(h.key&&h.key.days!=null){if(h.key.days<=0)add('tailscale-key','fail','Node key expired');else if(h.key.days<=14)add('tailscale-key','warn',`Node key expires in ${h.key.days} days`,'warn ≤ 14 days');}
+ const s=h.snap;if(h.linux&&s&&h.online){
+  const r=cpuRatio(h),cl=lvl(r,.7,1);if(cl!=='pass')add('cpu-load',cl,`Load ${fmt(r,2)} per core (5 min)`,'warn ≥ 0.70 · fail ≥ 1.00');
+  const ml=memLevel(h);if(ml!=='pass')add('memory',ml,`Memory ${memPct(h)}% used`,'warn ≥ 75% · fail ≥ 85%');
+  for(const d of s.disks){const l=diskLevel(d);if(l!=='pass')add(diskId(d),l,`${d.fs==='zfs'?'Pool':'Disk'} ${m(d.mount,'mount')}${d.more?' +'+d.more:''} is ${d.pct}% full`,'warn ≥ 70% · fail ≥ 80%');}
+  if(s.failed.length)add('systemd-failed','warn',`${s.failed.length} failed systemd unit${s.failed.length>1?'s':''}: <span class="mono">${s.failed.map(u=>m(u,'unit')).join(', ')}</span>`);
+  for(const w of s.workloads){const l=wlLevel(w);if(l==='fail'||l==='warn')add(wlId(w),l,`<span class="mono">${m(w.name,'wl')}</span> is ${esc(wlState(w))} (${esc(w.rt)})`);}
+ }
+ return c;}
+function status(h){if(S.mutedHosts.has(h.name))return'pass';const a=checks(h).filter(x=>!x.muted);if(a.some(x=>x.level==='fail'))return'fail';if(h.linux&&h.online&&!h.snap)return'unknown';return a.some(x=>x.level==='warn')?'warn':'pass';}
+const activeAlerts=h=>S.mutedHosts.has(h.name)?[]:checks(h).filter(x=>!x.muted);
+function hostMode(h){if(h.stale)return'stale';if(!h.linux)return'nometrics';if(!h.online)return h.snap?'offline':'offline-empty';if(!h.snap)return'pending';return'live';}
+function linkInfo(h){if(h.stale)return{t:'Not on tailnet',sub:'—',st:'fail'};if(h.self)return{t:'This host',sub:'local',st:'pass'};if(!h.online)return{t:'Offline',sub:h.lastSeen,st:'fail'};if(h.link.kind==='derp')return{t:'DERP '+h.link.region,sub:h.link.rtt+' ms',st:'warn'};return{t:'Direct',sub:h.link.rtt+' ms',st:'pass'};}
+function keyInfo(h){if(!h.key)return{t:'—',st:'unknown'};const d=h.key.days;if(d==null)return{t:'Expiry disabled',st:'pass'};if(d<=0)return{t:'Expired',st:'fail'};if(d<=14)return{t:`Expires in ${d} days`,st:'warn'};return{t:`${d} days left`,st:'pass'};}
+function worstDisk(h){const s=h.snap;if(!s||!s.disks.length)return null;return s.disks.reduce((a,d)=>d.pct>a.pct?d:a);}
+function wlCounts(h){const w=(h.snap&&h.snap.workloads)||[];return{all:w.length,c:w.filter(x=>!isVM(x)).length,vm:w.filter(isVM).length};}
+const naReason=h=>h.stale?'not on tailnet':!h.linux?'no metrics · '+h.kind:!h.online?'offline':!h.snap?'queued':'';
+function sortedHosts(mode){const hs=hosts();const by=f=>(a,b)=>((f(b)??-1)-(f(a)??-1))||a.name.localeCompare(b.name);
+ switch(mode){case'alerts':return hs.sort((a,b)=>LVL[status(a)]-LVL[status(b)]||a.name.localeCompare(b.name));case'cpu':return hs.sort(by(h=>liveSnap(h)?h.snap.cpu.pct:null));case'ram':return hs.sort(by(h=>liveSnap(h)?memFrac(h):null));case'disk':return hs.sort(by(h=>liveSnap(h)?worstDisk(h).pct:null));default:return hs;}}
+function fleet(){const hs=hosts();const c={pass:0,warn:0,fail:0,unknown:0};let wc=0,vm=0;for(const h of hs){c[status(h)]++;if(liveSnap(h)){const k=wlCounts(h);wc+=k.c;vm+=k.vm;}}return{...c,total:hs.length,online:hs.filter(h=>h.online&&!h.stale).length,nodes:NODE_ORDER.length,wc,vm,worst:c.fail?'fail':c.warn?'warn':c.unknown?'unknown':'pass'};}
+const nodeList=()=>NODE_ORDER.map(n=>HOSTS[n]);
+const NF={all:()=>true,selected:n=>monitored(n.name),online:n=>n.online,linux:n=>n.linux,other:n=>!n.linux};
+const nodeHay=n=>[n.name,n.dns,n.kind,n.os,n.link&&n.link.region,n.ip,...(n.tags||[])].filter(Boolean).join(' ').toLowerCase();
+function filterNodes(q,f){q=q.trim().toLowerCase();return nodeList().filter(n=>NF[f](n)&&(!q||nodeHay(n).includes(q)));}
+function nodeCounts(){const o={};for(const k in NF)o[k]=nodeList().filter(NF[k]).length;return o;}
+const staleTargets=()=>S.order.filter(n=>HOSTS[n].stale);
+const presence=n=>n.online?{st:'pass',t:'Online'}:{st:'idle',t:'Offline · '+n.lastSeen};
+/* drawing */
+function glyph(st,sz=12,label=true){const a=label?`role="img" aria-label="${LABEL[st]||st}"`:'aria-hidden="true"';let p;switch(st){case'pass':p='<circle cx="6" cy="6" r="5"/>';break;case'warn':p='<path d="M6 .7 11.5 10.8H.5Z"/>';break;case'fail':p='<rect x=".8" y=".8" width="10.4" height="10.4" rx="2.2"/><path d="M4 4l4 4M8 4 4 8" stroke="#14171d" stroke-width="1.7" stroke-linecap="round"/>';break;case'idle':p='<circle cx="6" cy="6" r="4.4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3.9 6h4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>';break;default:p='<circle cx="6" cy="6" r="4.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2.3 1.7"/>';}return`<svg class="g c-${st}" width="${sz}" height="${sz}" viewBox="0 0 12 12" fill="currentColor" ${a}>${p}</svg>`;}
+const tag=(st,text)=>`<span class="tag st-${st}">${glyph(st,10,false)}${esc(text||LABEL[st])}</span>`;
+const chip=(text,cls='')=>`<span class="chip ${cls}">${esc(text)}</span>`;
+const bar=(pct,st)=>`<span class="bar st-${st}" aria-hidden="true"><i style="width:${pct==null?0:Math.max(2,Math.min(100,pct))}%"></i></span>`;
+function ring(pct,st,size,sw){const r=(size-sw)/2,c=2*Math.PI*r,L=c*.75,v=pct==null?0:Math.max(0,Math.min(100,pct))/100*L,h=size/2;return`<svg class="ring" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true"><g transform="rotate(135 ${h} ${h})" fill="none" stroke-width="${sw}" stroke-linecap="round"><circle cx="${h}" cy="${h}" r="${r}" stroke="var(--s3)" stroke-dasharray="${L.toFixed(1)} ${c.toFixed(1)}"/>${pct==null?'':`<circle cx="${h}" cy="${h}" r="${r}" stroke="var(--${COLOR[st]})" stroke-dasharray="${v.toFixed(1)} ${c.toFixed(1)}"/>`}</g></svg>`;}
+function pts(arr,w,h,mx){const st=w/(arr.length-1);return arr.map((v,i)=>`${(i*st).toFixed(1)},${(h-1.5-(v/mx)*(h-4)).toFixed(1)}`).join(' ');}
+function spark(arr,h,cls='',max){if(!arr||arr.length<2)return'';const w=240,mx=max||Math.max(...arr)*1.2||1,p=pts(arr,w,h,mx);return`<svg class="spark ${cls}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="height:${h}px" aria-hidden="true"><polygon class="sa" points="0,${h} ${p} ${w},${h}"/><polyline class="sl" points="${p}"/></svg>`;}
+function spark2(a,b,h){const w=240,mx=Math.max(...a,...b)*1.2||1;return`<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="height:${h}px" aria-hidden="true"><polyline class="sl rx" points="${pts(a,w,h,mx)}"/><polyline class="sl tx" points="${pts(b,w,h,mx)}"/></svg>`;}
+const IC={term:'<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.5 6l2 2-2 2M8.5 10.5h3"/>',bell:'<path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8Z"/><path d="M6.5 14.5h3"/>',bellOff:'<path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.5H2.8Z"/><path d="M6.5 14.5h3M1.5 1.5l13 13"/>',refresh:'<path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1"/><path d="M13 1.8v3h-3"/>',eye:'<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/>',eyeOff:'<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8Z"/><path d="M2 2l12 12"/>',chart:'<path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5"/>',search:'<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>',grid:'<rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>',nodes:'<circle cx="8" cy="3.5" r="1.8"/><circle cx="3.5" cy="12" r="1.8"/><circle cx="12.5" cy="12" r="1.8"/><path d="M7.1 5.1 4.4 10.4M8.9 5.1l2.7 5.3M5.3 12h5.4"/>',info:'<circle cx="8" cy="8" r="6.2"/><path d="M8 7.3V11M8 5h.01"/>',host:'<rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M5.5 14h5M8 11v3"/>',close:'<path d="M4 4l8 8M12 4l-8 8"/>',file:'<path d="M4 1.8h5.5L12.5 5v9.2H4Z"/><path d="M9.5 1.8V5h3"/>',plus:'<path d="M8 3v10M3 8h10"/>',check:'<path d="M3.5 8.5l3 3 6-7"/>',apple:'<path d="M10.6 8.4c0-1.6 1.3-2.3 1.3-2.4-.7-1-1.8-1.2-2.2-1.2-.9-.1-1.8.6-2.3.6s-1.2-.5-2-.5C4.300 4.900 3 6 3 8.200c0 1.400.5 2.800 1.200 3.800.6.800 1.100 1.500 1.900 1.500.7 0 1-.5 1.900-.5s1.100.5 1.900.5c.8 0 1.300-.8 1.800-1.500.4-.6.700-1.200.800-1.500-.1 0-1.900-.7-1.900-2.100ZM9.200 3.700c.4-.5.700-1.100.6-1.800-.6 0-1.300.4-1.700.9-.4.4-.700 1.100-.600 1.700.6.100 1.300-.3 1.700-.8Z"/>',linux:'<path d="M8 1.8c-1.700 0-2.500 1.400-2.500 3 0 1 .3 1.600 0 2.400-.6 1.300-2 2.700-2 4.600 0 .6.300.9.800.9h7.400c.5 0 .8-.3.8-.9 0-1.900-1.400-3.300-2-4.600-.3-.8 0-1.400 0-2.400 0-1.600-.8-3-2.500-3Z"/><path d="M6.700 5h.01M9.300 5h.01"/>'};
+const ic=(n,s=15)=>`<svg class="ic" viewBox="0 0 16 16" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n]}</svg>`;
+const APPICON=s=>`<svg width="${s}" height="${s}" viewBox="0 0 64 64" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="14" fill="#182235" stroke="#36578d" stroke-width="2"/><path d="M10 38h10l5-14 7 22 6-16 4 8h12" fill="none" stroke="#7cb4ff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="54" cy="38" r="4" fill="#5dd39e"/></svg>`;
+/* mutations */
+function toggleMute(name,id){const h=HOSTS[name],was=isMuted(h,id);if(was){h.mutes.delete(id);for(const p of[...h.mutes])if(p.endsWith('*')&&id.startsWith(p.slice(0,-1)))h.mutes.delete(p);}else h.mutes.add(id);announce(`${was?'Unmuted':'Muted'} an alert on ${ph(name)} — numbers stay visible`);}
+function toggleMuteHost(name){const was=S.mutedHosts.has(name);was?S.mutedHosts.delete(name):S.mutedHosts.add(name);announce(`${was?'Unmuted':'Muted'} ${ph(name)}`);}
+function toggleMonitor(name){const h=HOSTS[name];if(monitored(name)){S.order=S.order.filter(n=>n!==name);announce(`Stopped monitoring ${ph(name)}`);}else{S.order.push(name);if(h.linux&&h.online&&!h.snap)h.queue='Queued · next SSH fetch';announce(`Monitoring ${ph(name)}${h.linux?h.online?' — first snapshot queued':' — offline, will alert':' — Tailscale status only'}`);}}
+function removeTarget(name){S.order=S.order.filter(n=>n!==name);announce(`Removed ${ph(name)} from monitored targets`);}
+const sshOk=h=>h&&!h.stale&&h.online;
+const btopOk=h=>sshOk(h)&&h.linux;
+function sshTo(h){if(!h)return;if(!sshOk(h)){announce(`SSH unavailable — ${ph(h.name)} is ${h.stale?'not on the tailnet':'offline'}`);return;}announce(`Opening Terminal: ssh -t -- ${ph(h.name)}`);}
+function btopOn(h){if(!h)return;if(!btopOk(h)){announce(`btop needs an online Linux host — ${ph(h.name)} ${!h.linux?'is '+h.kind:'is offline'}`);return;}announce(`Opening Terminal: btop on ${ph(h.name)}`);}
+function refreshHost(h){if(!h)return;if(!sshOk(h)||!h.linux){announce(`${ph(h.name)}: ${!h.linux?'Tailscale status refreshed (no SSH vitals for '+h.kind+')':'cannot refresh — '+(h.stale?'not on tailnet':'offline')}`);return;}announce(`Refreshing ${ph(h.name)} over SSH…`);setTimeout(()=>announce(`${ph(h.name)} updated · ${NOW}`),1100);}
+function refreshAll(){const n=hosts().filter(h=>sshOk(h)&&h.linux).length;announce(`Refreshing ${n} online Linux hosts · one SSH fetch at a time`);}
+let toastT;function announce(msg){const t=document.getElementById('toast');if(!t)return;t.textContent=msg;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2800);}
+function togglePrivacy(){S.priv=!S.priv;document.documentElement.classList.toggle('privacy',S.priv);APP.render();announce(S.priv?'Privacy mode on — names, IPs, mounts and workloads masked':'Privacy mode off');}
+function muteBtn(h,id){const mu=isMuted(h,id);return`<button class="mute" data-act="mute" data-h="${esc(h.name)}" data-id="${esc(id)}" aria-pressed="${mu}" title="${mu?'Muted: kept visible, excluded from alerts':'Mute this alert'}">${mu?'Muted':'Mute'}</button>`;}
+function sigOf(el){let s=`[data-act="${el.dataset.act}"]`;for(const k of['h','id','v','f','s'])if(el.dataset[k]!=null)s+=`[data-${k}="${CSS.escape(el.dataset[k])}"]`;return s;}
+document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el)return;const a=el.dataset.act,h=el.dataset.h,focused=document.activeElement===el,sig=sigOf(el);
+ switch(a){case'priv':togglePrivacy();break;case'view':APP.setView(el.dataset.v);break;case'host':APP.selectHost(h);break;
+ case'mute':toggleMute(h,el.dataset.id);APP.render();break;case'mutehost':toggleMuteHost(h);APP.render();break;
+ case'mon':toggleMonitor(h);APP.render();break;case'remove':removeTarget(h);APP.render();break;
+ case'ssh':sshTo(HOSTS[h]);break;case'btop':btopOn(HOSTS[h]);break;case'refresh':refreshHost(HOSTS[h]);break;case'refreshAll':refreshAll();break;
+ case'rescan':announce('Rescanning tailnet · tailscale status --json');break;case'config':announce('Opening config.json in your default editor');break;
+ case'wl':APP.wl=el.dataset.f;APP.render();break;case'sort':APP.sort=el.dataset.s;APP.render();break;
+ case'nf':APP.nf=el.dataset.f;APP.renderNodes();break;case'clearq':APP.nq='';APP.nf='all';APP.render();break;
+ default:if(APP.extra)APP.extra(a,el);}
+ if(focused&&el.tagName!=='TR')requestAnimationFrame(()=>{if(!document.activeElement||document.activeElement===document.body){const t=document.querySelector(sig);if(t)t.focus({preventScroll:true});}});});
+document.addEventListener('input',e=>{if(e.target.id==='node-search'){APP.nq=e.target.value;APP.renderNodes();}});
+document.addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey)return;const t=e.target;if(t.matches&&t.matches('input,textarea,select')){if(e.key==='Escape')t.blur();return;}
+ const k=e.key;let hit=true;
+ if(k==='p'||k==='P')togglePrivacy();
+ else if(/^[1-9]$/.test(k)){const n=S.order[+k-1];if(n)APP.selectHost(n);}
+ else if(k==='ArrowRight'||k==='ArrowLeft')APP.cycleView(k==='ArrowRight'?1:-1);
+ else if(k==='r')refreshHost(APP.current());else if(k==='R')refreshAll();
+ else if(k==='t'||k==='T')sshTo(APP.current());else if(k==='b'||k==='B')btopOn(APP.current());
+ else if(k==='/'){APP.setView('nodes');requestAnimationFrame(()=>{const i=document.getElementById('node-search');if(i)i.focus();});}
+ else if(k==='e'||k==='E')announce('Opening config.json in your default editor');
+ else if(k==='Escape')APP.escape?APP.escape():APP.setView('host');
+ else hit=false;if(hit)e.preventDefault();});
+/* deep links for review: #view=fleet&host=vps-fra-1&priv=1&q=ubuntu */
+function boot(){const p=new URLSearchParams(location.hash.slice(1));if(p.get('priv')==='1'){S.priv=true;document.documentElement.classList.add('privacy');}if(p.get('host')&&monitored(p.get('host')))APP.sel=p.get('host');if(p.get('q'))APP.nq=p.get('q');if(p.get('sort'))APP.sort=p.get('sort');if(p.get('view'))APP.view=p.get('view');APP.render();}
+/*@end-shared-js*/
+
+/* ---- 03 · fleet-first + inspector ---- */
+const VIEWS=['fleet','nodes','about'];
+const APP={view:'fleet',sel:'nas',insp:true,sf:'all',wl:'all',sort:'alerts',nq:'',nf:'all',
+ current(){return HOSTS[this.sel];},
+ setView(v){if(v==='host'){this.view='fleet';this.insp=true;}else this.view=v;this.render();},
+ selectHost(n){if(!monitored(n))return;const changed=this.sel!==n;this.sel=n;this.insp=true;this.view='fleet';if(changed)this.wl='all';this.render();const sc=document.getElementById('insp-scroll');if(sc&&changed)sc.scrollTop=0;},
+ cycleView(d){const i=Math.max(0,VIEWS.indexOf(this.view));this.setView(VIEWS[(i+d+3)%3]);},
+ escape(){if(this.view!=='fleet'){this.view='fleet';this.render();}else if(this.insp){this.insp=false;this.render();const b=document.querySelector(`.lnk[data-h="${CSS.escape(this.sel)}"]`);if(b)b.focus();}},
+ render(){if(this.view==='host'){this.view='fleet';this.insp=true;}if(!monitored(this.sel))this.sel=S.order[0];renderTb();renderBody();},
+ renderNodes(){renderNodeList();document.querySelectorAll('[data-act="nf"]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.f===APP.nf));},
+ extra(a,el){if(a==='close'){this.insp=false;this.render();}else if(a==='sf'){this.sf=el.dataset.f;this.render();}}
+};
+document.addEventListener('contextmenu',e=>{const el=e.target.closest('[data-act="host"][data-h]');if(!el)return;e.preventDefault();sshTo(HOSTS[el.dataset.h]);});
+function renderTb(){const f=fleet(),v=APP.view;
+ document.getElementById('tb').innerHTML=`<div class="l"><div class="lights" aria-hidden="true"><i></i><i></i><i></i></div><div class="brand"><h1>Tailscale Host Monitor ${tag(f.worst,f.worst==='pass'?'All OK':f.worst==='fail'?f.fail+' failing':f.worst==='warn'?f.warn+' warning':'Waiting')}</h1><span>${f.online}/${f.total} monitored online · ${m(TN,'tailnet')} · updated ${NOW}</span></div></div>
+ <nav class="seg" aria-label="Views">${[['fleet','Fleet'],['nodes','Nodes'],['about','About']].map(([k,l])=>`<button data-act="view" data-v="${k}" ${v===k?'aria-current="page"':''}>${l}${k==='nodes'?`<span class="n">${f.nodes}</span>`:''}</button>`).join('')}</nav>
+ <div class="r"><button class="btn" data-act="refreshAll" title="Refresh every host (R)">${ic('refresh')}<span>Refresh all</span></button><button class="btn" data-act="priv" aria-pressed="${S.priv}" title="Mask hostnames, IPs, mounts, workloads (P)">${ic(S.priv?'eyeOff':'eye')}<span>${S.priv?'Privacy on':'Privacy'}</span><kbd>P</kbd></button></div>`;}
+function renderBody(){const b=document.getElementById('body'),v=APP.view;
+ if(v==='fleet'){b.innerHTML=`<main class="matrix" id="main" tabindex="-1" aria-label="Fleet">${matrix()}</main>${APP.insp&&APP.current()?`<aside class="insp" aria-labelledby="insp-h">${inspector(APP.current())}</aside>`:''}`;}
+ else if(v==='nodes'){b.innerHTML=`<main class="full" id="main" tabindex="-1" aria-label="Nodes">${nodesView()}</main>`;renderNodeList();}
+ else b.innerHTML=`<main class="full" id="main" tabindex="-1" aria-label="About">${aboutView()}</main>`;}
+/* matrix */
+function mcell(v,l,sub){return v==null?`<td><div class="mv"><span class="na">—</span></div><div class="hs">${sub||''}</div></td>`:`<td><div class="mv"><span>${v}%</span>${sub?`<small>${sub}</small>`:''}</div>${bar(v,l)}</td>`;}
+function matrix(){const f=fleet(),all=sortedHosts(APP.sort),hs=APP.sf==='all'?all:all.filter(h=>status(h)===APP.sf);
+ const sb=(k,label,n)=>`<button class="sbtn" data-act="sf" data-f="${k}" aria-pressed="${APP.sf===k}">${k==='all'?'':glyph(k,11)}<b>${n}</b>${label}</button>`;
+ return`<div class="mbar"><div class="sfil" role="group" aria-label="Filter hosts by status">${sb('all','monitored',f.total)}${['fail','warn','unknown','pass'].filter(k=>f[k]).map(k=>sb(k,WORD[k],f[k])).join('')}</div><div class="sortl"><span id="sort-l">Sort</span><div class="seg" role="group" aria-labelledby="sort-l">${Object.keys(SORTL).map(s=>`<button data-act="sort" data-s="${s}" aria-pressed="${APP.sort===s}">${SORTL[s]}</button>`).join('')}</div></div></div>
+ ${hs.length?`<table class="mx"><caption class="sr">Monitored hosts${APP.sf!=='all'?', '+WORD[APP.sf]+' only':''}, sorted by ${SORTL[APP.sort]}. Select a host to inspect it.</caption><colgroup><col style="width:30%"><col style="width:12%"><col style="width:12%"><col style="width:12%"><col style="width:14%"><col style="width:12%"><col style="width:8%"></colgroup><thead><tr><th scope="col">Host · top issue</th><th scope="col">Link · RTT</th><th scope="col">CPU</th><th scope="col">Memory</th><th scope="col">Max disk</th><th scope="col">Workloads</th><th scope="col" class="r">Actions</th></tr></thead><tbody>${hs.map(mrow).join('')}</tbody></table>`:(APP.sf==='all'?`<div class="mempty"><p>No hosts are monitored yet. Pick tailnet nodes to watch.</p><button class="btn sm" data-act="view" data-v="nodes">Choose nodes to monitor</button></div>`:`<div class="mempty"><p>No ${WORD[APP.sf]} hosts right now.</p><button class="btn sm" data-act="sf" data-f="all">Show all monitored hosts</button></div>`)}
+ <p class="hint">Click a row or press 1–9 to inspect · right-click a row for SSH · ${f.wc} containers · ${f.vm} VMs on online hosts</p>`;}
+function mrow(h){const st=status(h),L=linkInfo(h),live=liveSnap(h),al=activeAlerts(h),k=wlCounts(h),d=live&&worstDisk(h),mh=S.mutedHosts.has(h.name),sel=APP.insp&&APP.sel===h.name;
+ const line2=al.length?`<span class="c-${al[0].level}">${al[0].text}</span>${al.length>1?` <span class="more2">+${al.length-1} more</span>`:''}`:mh?'Muted · alerts silenced':live?`<span class="mono">${m(h.ip,'ip')}</span> · up ${live.uptime}`:esc(naReason(h));
+ return`<tr data-act="host" data-h="${esc(h.name)}" class="${sel?'sel':''}"><td><div class="hc">${glyph(st,13)}<div><div class="hn"><button class="lnk" data-act="host" data-h="${esc(h.name)}" ${sel?'aria-current="true"':''}>${m(h.name,'host')}</button>${h.self?chip('Self','self'):''}${mh?chip('Muted','muted'):''}</div><div class="hs">${line2}</div></div></div></td>
+ <td><div class="${L.st==='pass'?'':'c-'+L.st}" style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${L.st!=='pass'?glyph(L.st,10)+' ':''}${esc(h.stale?'Missing':L.t)}</div><div class="hs mono">${esc(L.sub)}</div></td>
+ ${live?mcell(live.cpu.pct,cpuLevel(h),fmt(cpuRatio(h),2)+'/c'):mcell(null,null,naReason(h).split(' ·')[0])}${live?mcell(memPct(h),memLevel(h),fmt(live.mem.used)+'G'):mcell(null)}${d?mcell(d.pct,diskLevel(d),m(d.mount,'mount')+(d.more?' +'+d.more:'')):mcell(null)}
+ <td><div class="mono" style="font-weight:600;white-space:nowrap">${live?`${k.c}c · ${k.vm}vm`:'—'}</div><div class="hs">${live?k.all+' total':''}</div></td>
+ <td class="r"><button class="ib" data-act="ssh" data-h="${esc(h.name)}" aria-label="SSH to ${esc(ph(h.name))}" title="${sshOk(h)?'SSH in Terminal':'SSH needs an online host'}" ${sshOk(h)?'':'aria-disabled="true"'}>${ic('term')}</button></td></tr>`;}
+/* inspector */
+function inspector(h){const st=status(h),mode=hostMode(h),mh=S.mutedHosts.has(h.name);
+ const head=`<div class="ih"><div class="ih1">${glyph(st,14)}<h2 id="insp-h">${m(h.name,'host')}</h2>${tag(st)}${h.self?chip('Self','self'):''}<button class="ib close" data-act="close" aria-label="Close inspector" title="Close (Esc)">${ic('close')}</button></div><div class="isub">${h.stale?'Monitored target · no matching tailnet device':esc(h.os)+(h.kernel?' · '+esc(h.kernel):'')}${h.dns?` · <span class="mono">${m(h.dns,'dns')}</span>`:''}</div>
+ <div class="iact"><button class="btn sm" data-act="ssh" data-h="${esc(h.name)}" ${sshOk(h)?'title="SSH in Terminal (T)"':'aria-disabled="true" title="SSH needs an online host"'}>${ic('term',13)}SSH</button><button class="btn sm" data-act="btop" data-h="${esc(h.name)}" ${btopOk(h)?'title="btop over SSH (B)"':'aria-disabled="true" title="btop needs an online Linux host"'}>${ic('chart',13)}btop</button><button class="btn sm" data-act="refresh" data-h="${esc(h.name)}" title="Refresh (r)">${ic('refresh',13)}Refresh</button><button class="btn sm" data-act="mutehost" data-h="${esc(h.name)}" aria-pressed="${mh}" title="${mh?'Unmute host':'Silence every alert on this host'}">${ic(mh?'bellOff':'bell',13)}${mh?'Host muted':'Mute host'}</button></div></div>`;
+ return head+`<div class="iscroll" id="insp-scroll">${ialerts(h)}${mode==='stale'?'':ifacts(h)}${ibody(h,mode)}</div>`;}
+function ialerts(h){const all=checks(h),mode=hostMode(h);if(S.mutedHosts.has(h.name))return`<div class="calm">${ic('bellOff',14)}<span>Host muted — alerts silenced; numbers below stay real.</span></div>`;
+ const act=all.filter(x=>!x.muted),mut=all.filter(x=>x.muted);
+ if(!act.length&&!mut.length)return mode==='live'?`<div class="calm">${glyph('pass',12)}<span>All checks passing · updated ${NOW}</span></div>`:'';
+ const worst=act.some(x=>x.level==='fail')?'fail':act.length?'warn':'pass';
+ return`<section class="isec" aria-labelledby="ia-h"><h3 id="ia-h">Alerts · ${act.length}<span class="meta">${mut.length?mut.length+' muted':''}</span></h3><ul class="ial st-${worst}">${[...act,...mut].map(x=>`<li class="${x.muted?'is-muted':''}">${glyph(x.level,12)}<span class="at" title="${x.thr}">${x.text}${x.muted?' '+chip('Muted','muted'):''}</span>${muteBtn(h,x.id)}</li>`).join('')}</ul></section>`;}
+function ifacts(h){const L=linkInfo(h),K=keyInfo(h),s=h.snap,c=(k,v)=>`<div><dt>${k}</dt><dd>${v}</dd></div>`;
+ return`<dl class="ifacts">${c('Link',`${glyph(L.st,10)}<span class="${L.st==='pass'?'':'c-'+L.st}">${esc(L.t)}</span>`)}${c('SSH RTT',h.online&&h.link.rtt?`<span class="mono">${h.link.rtt} ms</span>`:'<span class="na">—</span>')}${c('Tailscale IP',`<span class="mono">${m(h.ip,'ip')}</span>`)}${c('Node key',`${glyph(K.st,10)}<span class="${K.st==='pass'?'':'c-'+K.st}">${esc(K.t)}</span>`)}${c(hostMode(h)==='offline'?'Uptime (cached)':'Uptime',s?`<span class="mono">${s.uptime}</span>`:'<span class="na">—</span>')}${c('CPU temp',s&&s.temp!=null?`<span class="mono ${s.temp>=85?'c-warn':''}">${s.temp} °C</span>`:'<span class="na">n/a</span>')}</dl>`;}
+function ibody(h,mode){
+ if(mode==='stale')return`<div class="istate st-fail"><h3>${glyph('fail',14)}Not on your tailnet</h3><p><span class="mono">tailscale status</span> reports no device named ${m(h.name,'host')} in ${m(TN,'tailnet')}. It may have been renamed or removed.</p><div class="row"><button class="btn danger sm" data-act="remove" data-h="${esc(h.name)}">Remove from monitored</button><button class="btn sm" data-act="view" data-v="nodes">Open Nodes</button></div></div>`;
+ if(mode==='nometrics')return`<div class="istate"><h3>${ic('apple',14)}No host vitals for ${esc(h.kind)} nodes</h3><p>Vitals need a Linux SSH round trip. ${h.self?'This Mac is':m(h.name,'host')+' is'} watched for Tailscale link and node-key status only.</p></div>`;
+ if(mode==='pending')return`<div class="istate" aria-busy="true"><h3>${glyph('unknown',14)}Waiting for the first snapshot</h3><p>${esc(h.queue||'Queued')} — one SSH fetch runs at a time.</p><div class="row"><button class="btn sm" data-act="refresh" data-h="${esc(h.name)}">Fetch now</button></div></div>`;
+ if(mode==='offline-empty')return`<div class="istate st-fail"><h3>${glyph('fail',14)}Offline, no cached snapshot</h3><p>Last seen ${esc(h.lastSeen)}.</p></div>`;
+ const s=h.snap,c=s.cpu,mm=s.mem,n=s.net,cl=cpuLevel(h),ml=memLevel(h),live=mode==='live';
+ return(live?'':`<p class="inote">${glyph('unknown',12)}<span><strong>Not live.</strong> Cached snapshot from ${esc(h.cachedAt)}.</span></p>`)+
+ `<section class="isec" aria-labelledby="iv-h"><h3 id="iv-h">Vitals<span class="meta">${live?'last 12 min':'cached'}</span></h3><div class="iv">
+ <div class="ivc r3"><div class="rw">${ring(c.pct,cl,56,6)}<div class="rc"><b>${c.pct}%</b><span>cpu</span></div></div><div class="ivt"><span class="mono">${c.load.map(x=>x.toFixed(2)).join(' · ')}</span><br>load 1·5·15 min · ${c.cores} cores<br>${glyph(cl,9)} ${fmt(cpuRatio(h),2)} per core · warn 0.70</div>${spark(c.hist,30,'',100)}</div>
+ <div class="ivc r3"><div class="rw">${ring(memPct(h),ml,56,6)}<div class="rc"><b>${memPct(h)}%</b><span>ram</span></div></div><div class="ivt"><span class="mono">${fmt(mm.used)} / ${mm.total} GiB</span><br>swap ${fmt(mm.swapUsed)} / ${mm.swapTotal} GiB<br>${glyph(ml,9)} warn 75% · fail 85%</div>${spark(mm.hist,30,'mem',100)}</div>
+ <div class="ivc r3"><div class="ivt" style="text-align:center">net</div><div class="ivt"><span class="mono">↓ ${fmtRate(n.rx)}</span><br><span class="mono">↑ ${fmtRate(n.tx)}</span><br><span class="legend"><span><i class="ln"></i>in</span><span><i class="ln tx"></i>out</span></span></div>${spark2(n.rxH,n.txH,30)}</div></div></section>
+ <section class="isec" aria-labelledby="is-h"><h3 id="is-h">Storage · ${s.disks.length}<span class="meta">fullest member shown</span></h3><ul class="idisks">${s.disks.map(d=>{const l=diskLevel(d);return`<li>${glyph(l,11)}<span class="dm" title="${esc(d.used+' / '+d.total+' · '+d.fs)}">${m(d.mount,'mount')}${d.more?` <span class="more">+${d.more}</span>`:''}</span>${bar(d.pct,l)}<span class="pct c-${l}">${d.pct}%</span>${muteBtn(h,diskId(d))}</li>`;}).join('')}</ul></section>
+ ${iworkloads(h)}`;}
+function iworkloads(h){const ws=h.snap.workloads;if(!ws.length)return`<section class="isec"><h3>Workloads · 0</h3><p class="hint">No Docker, Podman, libvirt or Proxmox guests.</p></section>`;
+ const k=wlCounts(h),rts=Object.keys(RT).filter(r=>ws.some(w=>w.rt===r)),f=rts.includes(APP.wl)?APP.wl:'all',list=f==='all'?ws:ws.filter(w=>w.rt===f);
+ const pill=(v,l,n)=>`<button class="pill" data-act="wl" data-f="${v}" aria-pressed="${f===v}">${l}<span class="n">${n}</span></button>`;
+ return`<section class="isec" aria-labelledby="iw-h"><h3 id="iw-h">Workloads · ${ws.length}<span class="meta">${k.c} container${k.c===1?'':'s'} · ${k.vm} VM${k.vm===1?'':'s'}</span></h3><div class="pills" role="group" aria-label="Filter workloads by runtime">${pill('all','All',ws.length)}${rts.map(r=>pill(r,RT[r],ws.filter(w=>w.rt===r).length)).join('')}</div>
+ <ul class="iwl">${list.map(w=>{const l=wlLevel(w),id=wlId(w);return`<li class="${isMuted(h,id)?'is-muted':''}">${glyph(l,11)}<div style="min-width:0"><div class="wn">${m(w.name,'wl')}</div><div class="wd"><span class="c-${l}">${esc(wlState(w))}</span> · ${esc(w.detail)}</div></div><span class="rt" style="justify-self:start">${w.rt}</span><span class="mono r" style="font-size:12px">${w.cpu!=null?w.cpu+'%':'—'}</span>${muteBtn(h,id)}</li>`;}).join('')}</ul></section>`;}
+/* nodes */
+function nodesView(){const c=nodeCounts(),st=staleTargets();
+ return`<div class="nbar"><label class="search">${ic('search')}<span class="sr">Search nodes by hostname, DNS name, IP, OS or tag</span><input id="node-search" type="search" placeholder="Search hostname, DNS name, IP, OS or tag" value="${esc(APP.nq)}" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label><div class="seg" role="group" aria-label="Filter nodes">${NFL.map(([k,l])=>`<button data-act="nf" data-f="${k}" aria-pressed="${APP.nf===k}">${l}<span class="n">${c[k]}</span></button>`).join('')}</div></div>
+ ${st.length?`<section class="grp stale" aria-labelledby="g-stale"><h2 id="g-stale">${glyph('fail',12)}Stale targets · ${st.length}<span class="meta">monitored, but no longer on the tailnet</span></h2><ul class="nl">${st.map(n=>`<li class="srow3"><span class="mono" style="font-weight:600">${m(n,'host')}</span><span class="why">No device with this name in ${m(TN,'tailnet')} — renamed or removed?</span><button class="btn danger sm" data-act="remove" data-h="${esc(n)}">Remove</button></li>`).join('')}</ul></section>`:''}
+ <div id="node-list" style="display:grid;gap:12px"></div>`;}
+function nrow(n){const mon=monitored(n.name),p=presence(n);return`<li class="nrow"><button class="sw" role="switch" aria-checked="${mon}" data-act="mon" data-h="${esc(n.name)}" aria-label="Monitor ${esc(ph(n.name))}"><span class="trk"><i></i></span></button><div style="min-width:0"><div class="nm"><span>${m(n.name,'host')}</span>${n.self?chip('Self','self'):''}${n.exitNode?chip('Exit node','exit'):''}</div><div class="sub mono">${m(n.dns,'dns')}</div></div><div class="c-os" style="min-width:0"><div class="sub" style="color:var(--tx)" title="${esc(n.os)}">${esc(n.osShort||n.os)}</div><div class="sub">${n.linux?'SSH vitals':'Tailscale status only'}</div></div><span class="mono">${m(n.ip,'ip')}</span><span class="sub c-tags">${n.tags.length?n.tags.map(esc).join(' '):'—'}</span><span class="c-pres" style="font-size:12px">${glyph(p.st,11)} ${esc(p.t)}</span></li>`;}
+function renderNodeList(){const el=document.getElementById('node-list');if(!el)return;const list=filterNodes(APP.nq,APP.nf),fl=NFL.find(x=>x[0]===APP.nf)[1],on=list.filter(n=>monitored(n.name)),off=list.filter(n=>!monitored(n.name));
+ el.innerHTML=`<p class="count" role="status">${list.length} of ${NODE_ORDER.length} nodes${APP.nf!=='all'?' · '+fl:''}${APP.nq?` · matching “${esc(APP.nq)}”`:''}</p>`+(list.length?[[`Monitored`,on,'shown in Fleet · SSH vitals for Linux'],[`Not monitored`,off,'switch on to add to Fleet']].filter(g=>g[1].length).map(([t,a,d],i)=>`<section class="grp" aria-labelledby="g-${i}"><h2 id="g-${i}">${t} · ${a.length}<span class="meta">${d}</span></h2><ul class="nl">${a.map(nrow).join('')}</ul></section>`).join(''):`<div class="empty"><p>No nodes match${APP.nq?` “${esc(APP.nq)}”`:''}${APP.nf!=='all'?` in ${fl}`:''}.</p><button class="btn" data-act="clearq">Clear search and filter</button></div>`);}
+/* about */
+function aboutView(){const f=fleet();
+ return`<div class="aboutw"><section class="acard"><div class="ahead">${APPICON(64)}<div><h2>Tailscale Host Monitor</h2><p>Version ${APPV} · agentless, read-only SSH telemetry for the machines on your tailnet.</p></div><button class="btn sm" data-act="config" style="margin-left:auto">${ic('file',13)}Open config.json</button></div></section>
+ <div class="acols"><section class="acard" aria-labelledby="a-st"><h3 id="a-st">Status</h3><dl class="alist"><div><dt>Tailscale daemon</dt><dd>Running · v${DAEMON}<span>${f.nodes} nodes · ${m(TN,'tailnet')}</span></dd></div><div><dt>Monitored fleet</dt><dd>${f.online}/${f.total} online<span>${f.fail} failing · ${f.warn} warning · ${f.unknown} unknown · ${f.pass} OK</span></dd></div><div><dt>Workloads</dt><dd>${f.wc} containers · ${f.vm} VMs<span>on online hosts</span></dd></div><div><dt>Cadence</dt><dd>Host 30 s · sweep 5 min<span>Tailnet rescan every 5 min</span></dd></div><div><dt>Source</dt><dd>Port of nixfred/omarchy-server-status<span>MIT licence</span></dd></div></dl></section>
+ <section class="acard" aria-labelledby="a-k"><h3 id="a-k">Keyboard shortcuts</h3><table class="keys"><tbody>${SHORTCUTS.map(([k,d])=>`<tr><td><kbd>${esc(k)}</kbd></td><td>${esc(k==='Esc'?'Close inspector / back to Fleet':k==='1 – 9'?'Inspect monitored host':d)}</td></tr>`).join('')}<tr><td><kbd>Right-click</kbd></td><td>SSH into a host row</td></tr></tbody></table></section></div></div>`;}
+boot();
+</script>
+</body>
+</html>
