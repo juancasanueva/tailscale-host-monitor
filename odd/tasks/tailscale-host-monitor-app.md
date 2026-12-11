@@ -33,7 +33,7 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | T3b | S3b S3i | worker | verifier: S3b unmet (B1) | 4e2dbf9 |
 | T3c | S3b S3i | worker | in progress | |
 | T3d | S3b | worker | pending (after T4: model field) | |
-| T4 | S3f S3b | worker | in progress | |
+| T4 | S3f S3b | worker | done | 2065a37 |
 | T5 | S4 S3e S3i | inline | pending | |
 | T6 | S3e S5 | inline | pending | |
 | T7 | S3e S3f | inline | pending | |
@@ -68,3 +68,4 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L8** (evidence): T3b committed 4e2dbf9 (thm-core suites green, clippy clean). Escalated risk item 4 (concurrency) → independent verifier launched. Native review lineage review-7a2ce1f91c1b4ea0 approved and acknowledged; 7 advisories (R1-001 predictable test temp dir, R1-002 group kill after reap, R3-001/R4-001 partial snapshot unmarked on timeout, R3-002 zombie after kill grace, R3-003 probe timeout untested by execution, R4-002 per-probe timeout swallowed) → T3c with verifier findings. Slice boundary: 4e2dbf9 alone.
 - **L9** (design): `design/tailscale-host-monitor/` — 01-source-list, 02-pulse-cockpit, 03-fleet-inspector (TD alternatives; user chooses one to drive T5–T9). Checked: node --check OK, 20/20 headless interaction checks per artboard.
 - **L10** (evidence): independent verifier on 4e2dbf9: S3b unmet — B1 timeout after HOST but before vitals returns zero vitals with empty error (regression vs 82fd675); S3i met with W1 (fork/killpg race leaves 12/100 orphans). 10/10 test runs green, no fd/thread leaks under 20-way stress. → T3c, T3d.
+- **L11** (evidence): T4 committed 2065a37: health/rates/config aligned with Panel.qml (row ids `cpu`,`mem`,`net`,`tailscale-key-expiry`…; summaryFor mutes incl. ssh-error/no-telemetry/tailnet-error; notifications "Server alert · <host>", unreachable critical). 80 tests, clippy clean. Native assess: medium, not due. Known deviations: tz-less timestamps read as UTC; last_seen localized by UI; undeserializable cache entries dropped; cadences stored in config.json. Slice boundary: 2065a37 alone.
