@@ -18,6 +18,7 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
   - **S3h** Shortcuts: `1`-`9` hosts, `Left`/`Right` tabs, `r` refresh selected, `R` refresh all, `T` SSH terminal, `B` btop/htop/top, `P` privacy, `/` node search, `E` open config, `Esc` back to Host.
   - **S3i** Cadences: selected host 30 s, tailnet 5 min, all-hosts sweep 5 min; bounded output (1 MiB SSH stdout, 4 MiB tailscale JSON, 256 workloads, 64 disks, 16 failed units, 512 nodes).
 - **S4** — "But I want is as an app, not a menubar panel." → a normal titled window with Dock icon; no status-bar item.
+- **S6** — Visual spec: artboard `design/tailscale-host-monitor/01-source-list.html` ("Source list (Mac sidebar + cockpit)"): persistent left sidebar of monitored hosts with status glyphs plus Fleet/Nodes/About navigation, toolbar (refresh, SSH, privacy), Host cockpit leading with an actionable alert list. Map its parts to gpui-kit components; do not copy the HTML.
 - **S5** — "Its to manage Tailscale machines." → the tailnet node list drives which machines are monitored.
 
 - **Notes** — detailed reference rules: `odd/notes/reference-behavior.md` (authoritative for S3e/S3f/S3i details); gpui-kit API: `odd/notes/gpui-kit-api.md`.
@@ -26,19 +27,19 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 
 | ID | Specs | Route | Status | Commit |
 |----|-------|-------|--------|--------|
-| TD | S3e S4 S5 | worker (gentle-design) | awaiting choice | |
+| TD | S3e S4 S5 | worker (gentle-design) | done — chose 01 | b75be8a |
 | T1 | S1 S2 S4 | worker | done | 82fd675 |
 | T2 | S3a S5 S3i | worker | done | 1f1d708 |
 | T3 | S3b S3c S3d S3i | worker | done | 1f1d708 |
 | T3b | S3b S3i | worker | verifier: S3b unmet (B1) | 4e2dbf9 |
-| T3c | S3b S3i | worker | in progress | |
-| T3d | S3b | worker | pending (after T4: model field) | |
+| T3c | S3b S3i | worker | done (re-verify pending) | ac4e9d6 |
+| T3d | S3b | worker | pending | |
 | T4 | S3f S3b | worker | done | 2065a37 |
-| T5 | S4 S3e S3i | inline | pending | |
-| T6 | S3e S5 | inline | pending | |
-| T7 | S3e S3f | inline | pending | |
-| T8 | S3e | inline | pending | |
-| T9 | S3e S3g S3h | inline | pending | |
+| T5 | S4 S3e S3i S6 | worker | in progress | |
+| T6 | S6 S3e S5 | inline | pending | |
+| T7 | S6 S3e S3f | inline | pending | |
+| T8 | S6 S3e | inline | pending | |
+| T9 | S6 S3e S3g S3h | inline | pending | |
 | T10 | S2 | inline | pending | |
 
 - TD — Three design directions in `design/tailscale-host-monitor/` (gentle-design); the chosen artboard drives T5–T9.
@@ -47,7 +48,7 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - T3 — core: remote script, SSH runner, section splitter, host/disk/net/sys/container parsers (port of `backend/collect.ts` + its tests).
 - T3b — fix native-review advisories on the runner/collector: process-group kill, pipe-holder grace, keep partial vitals on timeout, per-probe `timeout 5`, per-stream overflow messages, untested paths and caps, thm-probe `--host` misuse.
 - T3c — verifier B1 (keep partial output only after `@@NET@@`), W1 (second group kill), S1 (`timeout -k 2 5`), review R1-001 (private temp dirs), R1-002/S2 (no group kill after reap), R3-002/S3 (reap zombies), R3-003 (execute the probe timeout).
-- T3d — partial-snapshot marker on the model (review R3-001/R4-001/R4-002, verifier W2), surfaced in health roll-up.
+- T3d — partial-snapshot marker; plus review-3 advisories: shared bounded reaper (R3-002/R4-002), ps-failure fallback kill when the child was not yet reaped / log it (R3-001/R4-001), deterministic test of the skip path (R3-003); on the model (review R3-001/R4-001/R4-002, verifier W2), surfaced in health roll-up.
 - T4 — core: health rules and roll-up, CPU %/net rate derivation, sparkline history, config + mutes persistence.
 - T5 — app: window, tab shell, app state, refresh scheduler, dark theme.
 - T6 — app: Nodes tab.
@@ -69,3 +70,5 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L9** (design): `design/tailscale-host-monitor/` — 01-source-list, 02-pulse-cockpit, 03-fleet-inspector (TD alternatives; user chooses one to drive T5–T9). Checked: node --check OK, 20/20 headless interaction checks per artboard.
 - **L10** (evidence): independent verifier on 4e2dbf9: S3b unmet — B1 timeout after HOST but before vitals returns zero vitals with empty error (regression vs 82fd675); S3i met with W1 (fork/killpg race leaves 12/100 orphans). 10/10 test runs green, no fd/thread leaks under 20-way stress. → T3c, T3d.
 - **L11** (evidence): T4 committed 2065a37: health/rates/config aligned with Panel.qml (row ids `cpu`,`mem`,`net`,`tailscale-key-expiry`…; summaryFor mutes incl. ssh-error/no-telemetry/tailnet-error; notifications "Server alert · <host>", unreachable critical). 80 tests, clippy clean. Native assess: medium, not due. Known deviations: tz-less timestamps read as UTC; last_seen localized by UI; undeserializable cache entries dropped; cadences stored in config.json. Slice boundary: 2065a37 alone.
+- **L12** (user, verbatim): "Implement the design artboard design/tailscale-host-monitor/01-source-list.html … Use the artboard as the visual spec: map its parts to the project's existing components and styles, and do not copy the artboard HTML verbatim." → chosen artboard 01-source-list; 02-pulse-cockpit and 03-fleet-inspector are alternatives. Handoff reported in_progress. Added S6; T5–T9 follow it.
+- **L13** (evidence): T3c committed ac4e9d6 (thm-core green; runner 5×, W1 test 20× clean). Native review lineage review-a886e7113db8acae approved and acknowledged; 5 advisories (R3-001/R4-001 ps-failure leaves holders alive, R3-002/R4-002 unbounded reaper threads, R3-003 probabilistic test) → T3d. Verifier re-check launched. Slice boundary: ac4e9d6 alone.
