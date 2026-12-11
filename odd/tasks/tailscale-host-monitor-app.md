@@ -27,10 +27,10 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | ID | Specs | Route | Status | Commit |
 |----|-------|-------|--------|--------|
 | TD | S3e S4 S5 | worker (gentle-design) | in progress | |
-| T1 | S1 S2 S4 | worker | in progress | |
+| T1 | S1 S2 S4 | worker | done | 82fd675 |
 | T2 | S3a S5 S3i | worker | done | 1f1d708 |
 | T3 | S3b S3c S3d S3i | worker | done | 1f1d708 |
-| T3b | S3b S3i | worker | in progress | |
+| T3b | S3b S3i | worker | done (verifier pending) | 4e2dbf9 |
 | T4 | S3f S3b | worker | in progress | |
 | T5 | S4 S3e S3i | inline | pending | |
 | T6 | S3e S5 | inline | pending | |
@@ -60,3 +60,5 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L4** (evidence): explorer extracted reference thresholds/roll-up/config/views/cadence into `odd/notes/reference-behavior.md` and gpui-kit 0.13 API into `odd/notes/gpui-kit-api.md`.
 - **L5** (user, verbatim): "can we do the app design with gentle-design?" → added TD; UI tasks T5–T9 wait for the chosen direction.
 - **L6** (evidence): T2+T3 committed 1f1d708 (62 tests, clippy clean, probe vs real tailnet: Running, 10 devices). Native review lineage review-d43905f771cd9fe4 approved and acknowledged; 11 advisory findings → T3b. Slice boundary: 559ef8e..1f1d708 is one review slice (~3.2k lines, port of reference + its tests).
+- **L7** (evidence): T1 committed 82fd675: window opens (screenshot: tabs, Running, 10 devices · 4 online, SELF tag). Click/keys not exercised (gentle-screen needs Accessibility permission). API corrections appended to odd/notes/gpui-kit-api.md. Slice boundary: 82fd675 alone.
+- **L8** (evidence): T3b committed 4e2dbf9 (thm-core suites green, clippy clean). Escalated risk item 4 (concurrency) → independent verifier launched. Native review lineage review-7a2ce1f91c1b4ea0 approved and acknowledged; 7 advisories (R1-001 predictable test temp dir, R1-002 group kill after reap, R3-001/R4-001 partial snapshot unmarked on timeout, R3-002 zombie after kill grace, R3-003 probe timeout untested by execution, R4-002 per-probe timeout swallowed) → T3c with verifier findings. Slice boundary: 4e2dbf9 alone.
