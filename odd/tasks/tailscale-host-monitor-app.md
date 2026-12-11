@@ -1,0 +1,59 @@
+# Tailscale Host Monitor — native macOS app (Rust + gpui-kit)
+
+Port of the MIT-licensed Omarchy plugin `nixfred/omarchy-server-status` to a standalone macOS windowed app.
+Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `crates/thm-app` (gpui-kit UI).
+
+## Specs
+
+- **S1** — "I want to implement in Rust with GPUI https://gpui-kit.com/" → Rust, UI built with the `gpui-kit` crate (0.13.x).
+- **S2** — "an app for MAcOS" → runs as a regular macOS app, bundled as `.app`.
+- **S3** — "a clone of https://github.com/nixfred/omarchy-server-status" → reproduce the reference's capabilities (from its README):
+  - **S3a** Tailscale discovery from local `tailscale status --json`: Direct vs DERP relay, exit node, tunnel traffic, tags, key-expiry warnings ("warns within 14 days, red when expired").
+  - **S3b** Agentless host vitals over "one read-only SSH round trip" (`ssh -o BatchMode=yes -o ConnectTimeout=8 -- <host>`): load, uptime, CPU % from `/proc/stat` deltas, memory and swap, network rates, OS/kernel, CPU temperature, failed systemd units, SSH RTT.
+  - **S3c** Storage pools: hang-safe `df`, btrfs subvolumes and ZFS datasets grouped into one card reporting the fullest member, pseudo filesystems filtered.
+  - **S3d** Workloads: Docker, Podman, KVM/libvirt (system + session), Proxmox `qm` VMs and `pct` LXCs; stopped Proxmox guests are calm `idle`.
+  - **S3e** Views: `Host` cockpit (gauges, sparklines, disks, workloads), `Fleet` matrix (sortable by custom order, alerts, CPU, memory, worst disk; click → Host; SSH), `Nodes` manager (search by hostname, DNS name, IP, OS, tag; filters `All`, `Selected`, `Online`, `Linux`, `Other`; `SELF` indicator; remove stale "not on tailnet" targets), `About` (daemon version, fleet counts, shortcut reference).
+  - **S3f** Alerts judge `load5 / cpuCount` ("warn at `0.7`, critical at `1.0`"); per-host and per-item muting, prefix wildcards; cards keep real numbers when muted.
+  - **S3g** Privacy mode (`P`) masks hostnames, IPs, DNS names, mount paths, workload names, unit names, remote errors.
+  - **S3h** Shortcuts: `1`-`9` hosts, `Left`/`Right` tabs, `r` refresh selected, `R` refresh all, `T` SSH terminal, `B` btop/htop/top, `P` privacy, `/` node search, `E` open config, `Esc` back to Host.
+  - **S3i** Cadences: selected host 30 s, tailnet 5 min, all-hosts sweep 5 min; bounded output (1 MiB SSH stdout, 4 MiB tailscale JSON, 256 workloads, 64 disks, 16 failed units, 512 nodes).
+- **S4** — "But I want is as an app, not a menubar panel." → a normal titled window with Dock icon; no status-bar item.
+- **S5** — "Its to manage Tailscale machines." → the tailnet node list drives which machines are monitored.
+
+- **Notes** — detailed reference rules: `odd/notes/reference-behavior.md` (authoritative for S3e/S3f/S3i details); gpui-kit API: `odd/notes/gpui-kit-api.md`.
+
+## Tasks
+
+| ID | Specs | Route | Status | Commit |
+|----|-------|-------|--------|--------|
+| TD | S3e S4 S5 | worker (gentle-design) | in progress | |
+| T1 | S1 S2 S4 | inline | pending | |
+| T2 | S3a S5 S3i | inline/worker | pending | |
+| T3 | S3b S3c S3d S3i | inline/worker | pending | |
+| T4 | S3f S3b | inline/worker | pending | |
+| T5 | S4 S3e S3i | inline | pending | |
+| T6 | S3e S5 | inline | pending | |
+| T7 | S3e S3f | inline | pending | |
+| T8 | S3e | inline | pending | |
+| T9 | S3e S3g S3h | inline | pending | |
+| T10 | S2 | inline | pending | |
+
+- TD — Three design directions in `design/tailscale-host-monitor/` (gentle-design); the chosen artboard drives T5–T9.
+- T1 — Workspace scaffold; gpui-kit window opens (build proves toolchain).
+- T2 — core: model types, `tailscale status --json` parsing, macOS CLI discovery (`/Applications/Tailscale.app/Contents/MacOS/Tailscale` fallback), bounded runner.
+- T3 — core: remote script, SSH runner, section splitter, host/disk/net/sys/container parsers (port of `backend/collect.ts` + its tests).
+- T4 — core: health rules and roll-up, CPU %/net rate derivation, sparkline history, config + mutes persistence.
+- T5 — app: window, tab shell, app state, refresh scheduler, dark theme.
+- T6 — app: Nodes tab.
+- T7 — app: Host cockpit.
+- T8 — app: Fleet tab.
+- T9 — app: About tab, keyboard shortcuts, privacy mode, SSH terminal / btop launch, notifications.
+- T10 — `.app` bundle script, README, LICENSE, third-party notice for the MIT reference.
+
+## Log
+
+- **L1** (user, verbatim): "I want to implement in Rust with GPUI https://gpui-kit.com/ an app for MAcOS that is a clone of https://github.com/nixfred/omarchy-server-status. But I want is as an app, not a menubar panel. Its to manage Tailscale machines."
+- **L2** (evidence): reference cloned locally; backend is `backend/{model,tailnet,collect}.ts`; UI is `Panel.qml` + `ui/*.qml`. `gpui-kit` 0.13.0 on crates.io. Tailscale 1.104 installed at `/Applications/Tailscale.app`, no `tailscale` on PATH. Prior gotchas (other gpui project): gpui needs `runtime_shaders` (no Metal toolchain); rust 1.100 `rust-objcopy` broken → release `strip = false`.
+- **L3** (decision, defaults chosen without asking): SSH terminal opens in Terminal.app via `osascript`; config at `~/Library/Application Support/TailscaleHostMonitor/config.json`; snapshot cache `0600` in `~/Library/Caches/TailscaleHostMonitor/`; notifications via `osascript display notification`.
+- **L4** (evidence): explorer extracted reference thresholds/roll-up/config/views/cadence into `odd/notes/reference-behavior.md` and gpui-kit 0.13 API into `odd/notes/gpui-kit-api.md`.
+- **L5** (user, verbatim): "can we do the app design with gentle-design?" → added TD; UI tasks T5–T9 wait for the chosen direction.
