@@ -27,12 +27,18 @@ pub const MAX_FAILED_UNITS: usize = 16;
 pub const SSH_LIMITS: RunLimits =
     RunLimits { timeout: SSH_TIMEOUT, max_stdout: MAX_SSH_STDOUT_BYTES, max_stderr: MAX_SSH_STDERR_BYTES };
 
+/// Tail of every `partial` message.
+const INCOMPLETE: &str = "workloads may be incomplete";
+
 const SSH_INSTALL_HINT: &str = "Install an OpenSSH client to collect host metrics";
 
 /// One read-only remote script per refresh (the reference script, plus a `t`
 /// helper that bounds every container/VM probe with `timeout -k 2 5`, or
 /// `timeout 5` where `-k` is unsupported, when the host has a working
-/// `timeout`).
+/// `timeout`). A probe cut off by that timeout (exit 124 or 137) prints
+/// `@@TIMEOUT <probe>@@` (`docker`, `podman`, `kvm`, `qm`, `pct`) on the
+/// script's real stdout (fd 3, so it also escapes `$(...)` and pipes), and
+/// its `sudo -n` retry is skipped so a hung probe never costs two timeouts.
 ///
 /// Collects kernel telemetry (/proc/loadavg, /proc/uptime, /proc/stat,
 /// /proc/meminfo, /proc/net/dev, hwmon/thermal, failed systemd units),
@@ -71,10 +77,16 @@ pub fn run_ssh_with(program: &Path, ssh_host: &str) -> SshOutput {
 
 /// [`run_ssh_with`] with explicit budgets (tests use short timeouts).
 pub fn run_ssh_with_limits(program: &Path, ssh_host: &str, limits: &RunLimits) -> SshOutput {
+    run_ssh_inner(program, ssh_host, limits).0
+}
+
+/// [`run_ssh_with_limits`] plus whether the SSH run timed out after the
+/// vitals arrived (the output is kept, but the workloads may be incomplete).
+fn run_ssh_inner(program: &Path, ssh_host: &str, limits: &RunLimits) -> (SshOutput, bool) {
     let argv = ssh_command_for_host(ssh_host);
     let mut args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
     args.push(REMOTE_SCRIPT);
-    let failed = |error: String| SshOutput { stdout: String::new(), error };
+    let failed = |error: String| (SshOutput { stdout: String::new(), error }, false);
 
     let run = match run_bounded_with(program, &args, limits) {
         Ok(run) => run,
@@ -100,7 +112,7 @@ pub fn run_ssh_with_limits(program: &Path, ssh_host: &str, limits: &RunLimits) -
         // memory and no disks.
         let sections = split_sections(&run.stdout.text);
         if sections.contains("NET") && parse_host(&sections).is_some() {
-            return SshOutput { stdout: run.stdout.text, error: String::new() };
+            return (SshOutput { stdout: run.stdout.text, error: String::new() }, true);
         }
         return failed(format!("ssh {ssh_host} timed out"));
     }
@@ -108,7 +120,7 @@ pub fn run_ssh_with_limits(program: &Path, ssh_host: &str, limits: &RunLimits) -
         let detail = js::squash(&run.stderr.text, 240);
         return failed(if detail.is_empty() { format!("ssh exited {}", run.exit_label()) } else { detail });
     }
-    SshOutput { stdout: run.stdout.text, error: String::new() }
+    (SshOutput { stdout: run.stdout.text, error: String::new() }, false)
 }
 
 /// Collect one host snapshot (blocking). Never panics; failures become an
@@ -123,9 +135,14 @@ pub fn collect_snapshot_with(program: &Path, ssh_host: &str) -> ServerSnapshot {
 }
 
 /// [`collect_snapshot_with`] with explicit budgets (tests use short timeouts).
+///
+/// A run cut off by the SSH timeout after the vitals arrived, or one whose
+/// script reported `@@TIMEOUT <probe>@@`, keeps its data with an empty
+/// `error` and sets `partial`. The cut-off run has no `rtt_ms`: its elapsed
+/// time is the timeout, not a round trip.
 pub fn collect_snapshot_with_limits(program: &Path, ssh_host: &str, limits: &RunLimits) -> ServerSnapshot {
     let started = Instant::now();
-    let SshOutput { stdout, error } = run_ssh_with_limits(program, ssh_host, limits);
+    let (SshOutput { stdout, error }, cut_off) = run_ssh_inner(program, ssh_host, limits);
     let rtt_ms = Some((js::round(started.elapsed().as_secs_f64() * 1000.0) as u64).max(1));
     if !error.is_empty() {
         return ServerSnapshot {
@@ -136,9 +153,17 @@ pub fn collect_snapshot_with_limits(program: &Path, ssh_host: &str, limits: &Run
             containers: Vec::new(),
             error,
             rtt_ms,
+            partial: None,
         };
     }
     let sections = split_sections(&stdout);
+    let partial = if cut_off {
+        Some(format!("ssh {ssh_host} timed out; {INCOMPLETE}"))
+    } else if !sections.timeouts().is_empty() {
+        Some(format!("{} timed out; {INCOMPLETE}", sections.timeouts().join(", ")))
+    } else {
+        None
+    };
     ServerSnapshot {
         schema_version: 1,
         generated_at: now_iso8601(),
@@ -146,6 +171,7 @@ pub fn collect_snapshot_with_limits(program: &Path, ssh_host: &str, limits: &Run
         host: parse_host(&sections),
         containers: parse_containers(&sections),
         error: String::new(),
-        rtt_ms,
+        rtt_ms: if cut_off { None } else { rtt_ms },
+        partial,
     }
 }

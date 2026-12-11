@@ -39,12 +39,25 @@ DF_ARGS="-B1 --output=source,fstype,target,size,used,avail -x tmpfs -x devtmpfs 
 (timeout 4 df $DF_ARGS 2>/dev/null || df -l $DF_ARGS 2>/dev/null) | tail -n +2 || true
 echo "@@NET@@"
 tail -n +3 /proc/net/dev 2>/dev/null || true
+exec 3>&1
+late() { [ "$1" -eq 124 ] || [ "$1" -eq 137 ]; }
+t_name() {
+  [ "$1" = sudo ] && shift
+  [ "$1" = -n ] && shift
+  case "${1##*/}" in virsh) echo kvm ;; *) echo "${1##*/}" ;; esac
+}
+t_mark() {
+  t_status="$1"
+  shift
+  if late "$t_status"; then printf '\n@@TIMEOUT %s@@\n' "$(t_name "$@")" >&3; fi
+  return "$t_status"
+}
 if command -v timeout >/dev/null 2>&1 && timeout -k 2 5 true >/dev/null 2>&1; then
-  t() { timeout -k 2 5 "$@"; }
+  t() { timeout -k 2 5 "$@" 3>&-; t_mark $? "$@"; }
 elif command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then
-  t() { timeout 5 "$@"; }
+  t() { timeout 5 "$@" 3>&-; t_mark $? "$@"; }
 else
-  t() { "$@"; }
+  t() { "$@" 3>&-; }
 fi
 dump_engine() {
   bin="$1"
@@ -62,14 +75,20 @@ dump_engine() {
 DOCKER=""
 if command -v docker >/dev/null 2>&1; then
   if t docker version >/dev/null 2>&1; then DOCKER="docker"
+  elif late $?; then :
   elif t sudo -n docker version >/dev/null 2>&1; then DOCKER="sudo -n docker"; fi
 fi
 PODMAN=""
 if command -v podman >/dev/null 2>&1; then
   if [ "$(id -u)" -eq 0 ]; then PODMAN="podman"
-  elif [ -n "$(t podman ps -aq 2>/dev/null)" ]; then PODMAN="podman"
-  elif t sudo -n podman version >/dev/null 2>&1; then PODMAN="sudo -n podman"
-  elif t podman version >/dev/null 2>&1; then PODMAN="podman"; fi
+  else
+    podman_ids=$(t podman ps -aq 2>/dev/null)
+    podman_status=$?
+    if [ -n "$podman_ids" ]; then PODMAN="podman"
+    elif late "$podman_status"; then :
+    elif t sudo -n podman version >/dev/null 2>&1; then PODMAN="sudo -n podman"
+    elif t podman version >/dev/null 2>&1; then PODMAN="podman"; fi
+  fi
 fi
 if [ -n "$DOCKER" ] && t $DOCKER info 2>/dev/null | grep -qi podman; then
   [ -n "$PODMAN" ] || PODMAN="$DOCKER"
@@ -82,6 +101,7 @@ dump_kvm_uri() {
   command -v virsh >/dev/null 2>&1 || return 1
   bin=""
   if t virsh -c "$uri" domstats --state >/dev/null 2>&1; then bin="virsh"
+  elif late $?; then :
   elif t sudo -n virsh -c "$uri" domstats --state >/dev/null 2>&1; then bin="sudo -n virsh"
   fi
   [ -n "$bin" ] || return 1
@@ -97,10 +117,10 @@ dump_kvm_uri qemu:///system || true
 dump_kvm_uri qemu:///session || true
 echo "@@PVE_QM@@"
 if command -v qm >/dev/null 2>&1; then
-  t qm list 2>/dev/null || t sudo -n qm list 2>/dev/null || true
+  t qm list 2>/dev/null || late $? || t sudo -n qm list 2>/dev/null || true
 fi
 echo "@@PVE_PCT@@"
 if command -v pct >/dev/null 2>&1; then
-  t pct list 2>/dev/null || t sudo -n pct list 2>/dev/null || true
+  t pct list 2>/dev/null || late $? || t sudo -n pct list 2>/dev/null || true
 fi
 echo "@@END@@"

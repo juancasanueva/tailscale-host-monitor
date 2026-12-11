@@ -141,9 +141,16 @@ pub struct ServerSnapshot {
     pub host: Option<HostMetrics>,
     pub containers: Vec<ContainerMetrics>,
     pub error: String,
-    /// End-to-end SSH telemetry round-trip time in milliseconds.
+    /// End-to-end SSH telemetry round-trip time in milliseconds. Absent when
+    /// the round trip was cut off by the SSH timeout (the elapsed time is
+    /// then the timeout, not a round trip).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtt_ms: Option<u64>,
+    /// Set when the vitals arrived but the workload probes did not finish
+    /// (the SSH run or a per-probe `timeout` cut them off), e.g.
+    /// `ssh web timed out; workloads may be incomplete`. `error` stays empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

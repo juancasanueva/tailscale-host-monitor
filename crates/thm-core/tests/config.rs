@@ -44,6 +44,7 @@ fn snapshot(host: &str) -> ServerSnapshot {
         containers: vec![],
         error: "offline".into(),
         rtt_ms: Some(12),
+        partial: None,
     }
 }
 

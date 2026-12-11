@@ -10,8 +10,8 @@ use thm_core::config::MuteSet;
 use thm_core::health::{
     active_issues, container_detail, container_rows, container_state, container_warning_id, describe_problems,
     fleet_worst, format_bytes, format_uptime, host_rows, indicator_level, key_expiry_info, level_for,
-    notification_for, plain, summarize_host, summary_for_snapshot, tailnet_issue, tailnet_rows, to_fixed,
-    transition_title, HealthRow, HostContext, HostNotification, Issue, Level, NotificationDedupe, TailnetScan,
+    notification_for, partial_row, plain, summarize_host, summary_for_snapshot, tailnet_issue, tailnet_rows, to_fixed,
+    transition_title, display_metric_detail, HealthRow, HostContext, HostNotification, Issue, Level, NotificationDedupe, TailnetScan,
 };
 use thm_core::model::{
     ContainerMetrics, ContainerRuntime, DiskMetrics, HostMetrics, ServerSnapshot, TailnetConnectionType,
@@ -92,6 +92,7 @@ fn snap(host: Option<HostMetrics>, containers: Vec<ContainerMetrics>, error: &st
         containers,
         error: error.into(),
         rtt_ms: Some(20),
+        partial: None,
     }
 }
 
@@ -780,4 +781,72 @@ fn notification_dedupe_keys_on_host_state_body() {
     assert!(dedupe.should_send("beta", Level::Fail, "disk / 95%"));
     assert!(dedupe.should_send("alpha", Level::Pass, "recovered"));
     assert!(dedupe.should_send("alpha", Level::Fail, "disk / 90%"), "only the last key per host is remembered");
+}
+
+// ---- partial telemetry ----
+
+fn partial(snapshot: ServerSnapshot) -> ServerSnapshot {
+    ServerSnapshot { partial: Some("ssh alpha timed out; workloads may be incomplete".into()), rtt_ms: None, ..snapshot }
+}
+
+#[test]
+fn partial_telemetry_makes_the_host_at_least_warn_unless_muted() {
+    let none = MuteSet::default();
+    let muted = mutes(&[("alpha", "partial-telemetry")]);
+    let online = device(true);
+    let p = partial(healthy());
+    assert_eq!(summarize_host(&ctx(Some(&online), Some(&p), &none)), Level::Warn);
+    assert_eq!(summary_for_snapshot(Some(&p), "alpha", &none), Level::Warn);
+    // Muted: the snapshot passes through to its metric judgement.
+    assert_eq!(summarize_host(&ctx(Some(&online), Some(&p), &muted)), Level::Pass);
+    assert_eq!(summary_for_snapshot(Some(&p), "alpha", &muted), Level::Pass);
+    // A real failure still wins over the partial warning.
+    let hot = partial(hot_disk());
+    assert_eq!(summarize_host(&ctx(Some(&online), Some(&hot), &none)), Level::Fail);
+    assert_eq!(summary_for_snapshot(Some(&hot), "alpha", &muted), Level::Fail);
+}
+
+#[test]
+fn partial_telemetry_is_an_active_issue_and_a_described_problem() {
+    let none = MuteSet::default();
+    let muted = mutes(&[("alpha", "partial-telemetry")]);
+    let online = device(true);
+    let p = partial(healthy());
+    for privacy in [false, true] {
+        assert_eq!(
+            active_issues(&ctx(Some(&online), Some(&p), &none), privacy),
+            vec![issue("partial-telemetry", Level::Warn, "Partial telemetry")]
+        );
+    }
+    assert!(active_issues(&ctx(Some(&online), Some(&p), &muted), false).is_empty());
+    let hot = partial(hot_disk());
+    assert_eq!(
+        active_issues(&ctx(Some(&online), Some(&hot), &none), false),
+        vec![issue("disk-/", Level::Fail, "Disk / 90%"), issue("partial-telemetry", Level::Warn, "Partial telemetry")]
+    );
+    assert_eq!(describe_problems(Some(&p), "alpha", &none, false), "Partial telemetry");
+    assert_eq!(describe_problems(Some(&hot), "alpha", &none, true), "Disk volume 90%, Partial telemetry");
+    assert_eq!(describe_problems(Some(&p), "alpha", &muted, false), "");
+    assert_eq!(
+        notification_for("alpha", "Alpha", Some(&healthy()), &p, true, &none, false),
+        Some(HostNotification { title: "Server warning · Alpha".into(), body: "Partial telemetry".into(), critical: false, state: Level::Warn })
+    );
+}
+
+#[test]
+fn a_complete_snapshot_has_no_partial_telemetry_issue() {
+    let none = MuteSet::default();
+    let online = device(true);
+    assert!(active_issues(&ctx(Some(&online), Some(&healthy()), &none), false).is_empty());
+    assert_eq!(summarize_host(&ctx(Some(&online), Some(&healthy()), &none)), Level::Pass);
+}
+
+#[test]
+fn partial_row_is_a_warn_row_with_the_reason_hidden_in_privacy_mode() {
+    assert_eq!(partial_row(&healthy()), None);
+    let row = partial_row(&partial(healthy())).expect("partial row");
+    assert_eq!((row.id.as_str(), row.label.as_str(), row.level), ("partial-telemetry", "Partial telemetry", Level::Warn));
+    assert_eq!(row.detail, "ssh alpha timed out; workloads may be incomplete");
+    assert_eq!(display_metric_detail(&row, false), "ssh alpha timed out; workloads may be incomplete");
+    assert_eq!(display_metric_detail(&row, true), "Workloads may be incomplete");
 }

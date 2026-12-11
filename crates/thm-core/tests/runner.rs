@@ -144,3 +144,13 @@ fn a_quick_successful_child_is_collected_in_full() {
     assert_eq!(run.stderr.text, "err\n");
     assert_eq!(run.exit_label(), "0");
 }
+
+#[test]
+fn an_ordinary_timeout_leaves_the_stuck_and_unverified_counters_alone() {
+    use thm_core::runner::{stuck_children, unverified_group_skips};
+    let (stuck, skips) = (stuck_children(), unverified_group_skips());
+    let (run, _) = sh("sleep 30 & echo $!; sleep 30", &limits(300));
+    assert!(run.timed_out);
+    assert!(eventually_dead(first_pid(&run.stdout.text)));
+    assert_eq!((stuck_children(), unverified_group_skips()), (stuck, skips));
+}

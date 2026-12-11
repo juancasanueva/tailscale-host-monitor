@@ -611,6 +611,7 @@ fn server_snapshot_serializes_with_camel_case_keys() {
         containers: parse_containers(&sections),
         error: String::new(),
         rtt_ms: Some(12),
+        partial: None,
     };
     let json = serde_json::to_value(&snapshot).unwrap();
     assert_eq!(json["schemaVersion"], 1);
@@ -688,7 +689,7 @@ fn caps_failed_units_at_16_after_deduplication() {
 #[test]
 fn remote_script_bounds_every_container_and_vm_probe_with_timeout_5() {
     for needle in [
-        "if command -v timeout >/dev/null 2>&1 && timeout -k 2 5 true >/dev/null 2>&1; then\n  t() { timeout -k 2 5 \"$@\"; }\nelif command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then\n  t() { timeout 5 \"$@\"; }\nelse\n  t() { \"$@\"; }\nfi",
+        "if command -v timeout >/dev/null 2>&1 && timeout -k 2 5 true >/dev/null 2>&1; then\n  t() { timeout -k 2 5 \"$@\" 3>&-; t_mark $? \"$@\"; }\nelif command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then\n  t() { timeout 5 \"$@\" 3>&-; t_mark $? \"$@\"; }\nelse\n  t() { \"$@\" 3>&-; }\nfi",
         "t $bin ps --all",
         "t $bin stats --no-stream",
         "t $bin ps -aq",
@@ -702,8 +703,8 @@ fn remote_script_bounds_every_container_and_vm_probe_with_timeout_5() {
         "if t virsh -c \"$uri\" domstats --state",
         "elif t sudo -n virsh -c \"$uri\" domstats --state",
         "stats=$(t $bin -c \"$uri\" domstats --state --balloon --vcpu",
-        "t qm list 2>/dev/null || t sudo -n qm list",
-        "t pct list 2>/dev/null || t sudo -n pct list",
+        "t qm list 2>/dev/null || late $? || t sudo -n qm list",
+        "t pct list 2>/dev/null || late $? || t sudo -n pct list",
     ] {
         assert!(REMOTE_SCRIPT.contains(needle), "missing {needle:?}");
     }
@@ -728,6 +729,21 @@ fn probe_is_bounded(line: &str) -> bool {
 }
 
 #[test]
+fn remote_script_marks_cut_off_probes_and_skips_their_sudo_retry() {
+    for needle in [
+        "exec 3>&1",
+        "late() { [ \"$1\" -eq 124 ] || [ \"$1\" -eq 137 ]; }",
+        "printf '\\n@@TIMEOUT %s@@\\n' \"$(t_name \"$@\")\" >&3",
+        "case \"${1##*/}\" in virsh) echo kvm ;; *) echo \"${1##*/}\" ;; esac",
+        "if t docker version >/dev/null 2>&1; then DOCKER=\"docker\"\n  elif late $?; then :\n  elif t sudo -n docker version",
+        "elif late \"$podman_status\"; then :\n    elif t sudo -n podman version",
+        "then bin=\"virsh\"\n  elif late $?; then :\n  elif t sudo -n virsh",
+    ] {
+        assert!(REMOTE_SCRIPT.contains(needle), "missing {needle:?}");
+    }
+}
+
+#[test]
 fn the_probe_guard_rejects_an_unwrapped_sudo_probe() {
     for unbounded in [
         "  elif sudo -n docker version >/dev/null 2>&1; then",
@@ -748,13 +764,14 @@ fn the_probe_guard_rejects_an_unwrapped_sudo_probe() {
 fn remote_script_cuts_off_a_hung_probe_and_still_emits_the_trailing_markers() {
     let shim = private_temp_dir("thm-core-shim");
     let pid_file = shim.join("docker.pid");
+    let sudo_log = shim.join("sudo.log");
     {
         let _guard = SPAWN_LOCK.write().unwrap_or_else(|e| e.into_inner());
         // A docker that ignores SIGTERM and never answers: only `-k` stops it.
         let docker = format!("echo $$ > '{}'\ntrap '' TERM\nexec sleep 30", pid_file.display());
         write_executable(&shim.join("docker"), &docker);
         // Never consult the real sudo from a test.
-        write_executable(&shim.join("sudo"), "exit 1");
+        write_executable(&shim.join("sudo"), &format!("echo \"$*\" >> '{}'\nexit 1", sudo_log.display()));
         if !["/usr/bin/timeout", "/bin/timeout"].iter().any(|p| Path::new(p).is_file()) {
             eprintln!("no system timeout: using a shell `timeout -k K N` shim");
             write_executable(&shim.join("timeout"), TIMEOUT_SHIM);
@@ -769,6 +786,7 @@ fn remote_script_cuts_off_a_hung_probe_and_still_emits_the_trailing_markers() {
         (run, started.elapsed())
     };
     let docker_pid: Option<u32> = fs::read_to_string(&pid_file).ok().and_then(|raw| raw.trim().parse().ok());
+    let sudo_calls = fs::read_to_string(&sudo_log).unwrap_or_default();
     let docker_dead = docker_pid.map(eventually_dead);
     if docker_dead == Some(false) {
         let _ = Command::new("/bin/kill").args(["-KILL", &docker_pid.unwrap().to_string()]).status();
@@ -781,6 +799,10 @@ fn remote_script_cuts_off_a_hung_probe_and_still_emits_the_trailing_markers() {
     assert!(run.stdout.text.ends_with("@@END@@\n"), "{:?}", run.stdout.text);
     assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
     assert_eq!(docker_dead, Some(true), "the hung docker survived its timeout");
+    assert!(run.stdout.text.contains("\n@@TIMEOUT docker@@\n"), "{:?}", run.stdout.text);
+    assert!(!sudo_calls.contains("docker"), "a timed-out docker was retried under sudo: {sudo_calls:?}");
+    let sections = split_sections(&run.stdout.text);
+    assert!(sections.get("DOCKER_PS").is_empty() && !sections.contains("TIMEOUT"), "{sections:?}");
 }
 
 /// `timeout [-k K] N cmd...` for hosts without one: TERM after N seconds,
@@ -911,6 +933,53 @@ fn ssh_timeout_keeps_the_vitals_already_received() {
     assert_eq!(host.disks.len(), 1);
     assert!(snapshot.containers.is_empty());
     assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+    assert_eq!(snapshot.partial.as_deref(), Some("ssh fake-host timed out; workloads may be incomplete"));
+    assert_eq!(snapshot.rtt_ms, None, "the timeout is not a round-trip time");
+}
+
+#[test]
+fn ssh_timeout_while_df_hangs_is_still_a_timeout() {
+    let fake = FakeBin::new("printf '%s\\n' '@@HOST@@' 'b' '4' '0.1 0.1 0.1 1/1 1' '1 0' '@@MEM@@' 'Mem: 1000 200 800 0 0 800' 'Swap: 0 0 0' '@@DISK@@'\nsleep 30");
+    let (snapshot, _) = fake.collect(&ssh_limits(400));
+    assert_eq!(snapshot.error, "ssh fake-host timed out");
+    assert!(snapshot.host.is_none());
+}
+
+#[test]
+fn probe_timeout_markers_mark_the_snapshot_partial_without_swallowing_lines() {
+    let body = format!(
+        "{VITALS}\nprintf '%s\\n' '@@TIMEOUT docker@@' '@@DOCKER_PS@@' '' '@@TIMEOUT docker@@' '{{\"Names\":\"web-1\",\"Image\":\"img\",\"Status\":\"Up\",\"State\":\"running\"}}' '@@DOCKER_STATS@@' '@@DOCKER_INSPECT@@' '@@PVE_PCT@@' '@@TIMEOUT pct@@' '@@END@@'"
+    );
+    let fake = FakeBin::new(&body);
+    let (snapshot, _) = fake.collect(&ssh_limits(5_000));
+    assert_eq!(snapshot.error, "");
+    assert_eq!(snapshot.partial.as_deref(), Some("docker, pct timed out; workloads may be incomplete"));
+    assert!(snapshot.rtt_ms.is_some_and(|ms| ms >= 1));
+    assert_eq!(snapshot.host.expect("vitals").hostname, "fake-box");
+    assert_eq!(snapshot.containers.len(), 1, "{:?}", snapshot.containers);
+    assert_eq!(snapshot.containers[0].name, "web-1");
+}
+
+#[test]
+fn a_complete_run_is_not_partial() {
+    let fake = FakeBin::new(&format!("{VITALS}\necho '@@END@@'"));
+    let (snapshot, _) = fake.collect(&ssh_limits(5_000));
+    assert_eq!(snapshot.error, "");
+    assert_eq!(snapshot.partial, None);
+    assert!(snapshot.rtt_ms.is_some());
+}
+
+#[test]
+fn timeout_markers_are_neither_sections_nor_section_lines() {
+    let raw = "@@HOST@@\nbox\n@@NET@@\n  eth0: 1 0 0 0 0 0 0 0 2 0 0 0 0 0 0 0\n\n@@TIMEOUT docker@@\n@@DOCKER_PS@@\n@@TIMEOUT podman@@\nline\n@@END@@\n";
+    let sections = split_sections(raw);
+    assert_eq!(sections.keys().collect::<Vec<_>>(), ["HOST", "NET", "DOCKER_PS"]);
+    assert_eq!(sections.get("NET"), ["  eth0: 1 0 0 0 0 0 0 0 2 0 0 0 0 0 0 0"]);
+    assert_eq!(sections.get("DOCKER_PS"), ["line"]);
+    assert_eq!(sections.timeouts(), ["docker", "podman"]);
+    let after_end = split_sections("@@HOST@@\nbox\n@@TIMEOUT docker@@\n@@TIMEOUT docker@@\n@@END@@\n@@TIMEOUT pct@@\n");
+    assert_eq!(after_end.timeouts(), ["docker"], "deduplicated, and nothing after @@END@@");
+    assert_eq!(split_sections("@@TIMEOUT Docker@@\n@@TIMEOUT @@\n").timeouts(), [] as [&str; 0]);
 }
 
 #[test]

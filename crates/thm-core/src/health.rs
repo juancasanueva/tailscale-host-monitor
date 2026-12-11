@@ -49,6 +49,11 @@ pub const ID_TAILSCALE_KEY_EXPIRY: &str = "tailscale-key-expiry";
 pub const ID_TAILSCALE_TAGS: &str = "tailscale-tags";
 pub const ID_SSH_ERROR: &str = "ssh-error";
 pub const ID_NO_TELEMETRY: &str = "no-telemetry";
+/// The snapshot's workload probes were cut off ([`ServerSnapshot::partial`]).
+pub const ID_PARTIAL_TELEMETRY: &str = "partial-telemetry";
+pub const LABEL_PARTIAL_TELEMETRY: &str = "Partial telemetry";
+/// Privacy-mode detail of the partial-telemetry row (the real one names the host).
+pub const PRIVATE_PARTIAL: &str = "Workloads may be incomplete";
 
 pub const TITLE_ALERT: &str = "Server alert";
 pub const TITLE_WARNING: &str = "Server warning";
@@ -521,6 +526,13 @@ pub fn container_rows(containers: &[ContainerMetrics]) -> Vec<HealthRow> {
         .collect()
 }
 
+/// The `partial-telemetry` warn row for a snapshot whose workload probes
+/// were cut off; detail is [`ServerSnapshot::partial`]. `None` when complete.
+pub fn partial_row(snapshot: &ServerSnapshot) -> Option<HealthRow> {
+    let reason = snapshot.partial.as_deref()?;
+    Some(HealthRow::new(ID_PARTIAL_TELEMETRY, LABEL_PARTIAL_TELEMETRY, Level::Warn, reason, 0.0))
+}
+
 // ---- privacy display ----
 
 /// `displayMetricLabel`: in privacy mode disk labels become `Disk volume` (keeping ` +N`).
@@ -538,7 +550,7 @@ pub fn display_metric_label(row: &HealthRow, privacy: bool) -> String {
 }
 
 /// `displayMetricDetail`: privacy mode hides uptime hostnames, IPs, DNS
-/// names, tags, and unit names.
+/// names, tags, unit names, and the host named by a partial-telemetry reason.
 pub fn display_metric_detail(row: &HealthRow, privacy: bool) -> String {
     if !privacy {
         return row.detail.clone();
@@ -549,6 +561,7 @@ pub fn display_metric_detail(row: &HealthRow, privacy: bool) -> String {
         ID_TAILSCALE_IP => "100.x.x.x".into(),
         ID_MAGIC_DNS => "host.tailnet.example".into(),
         ID_TAILSCALE_TAGS => "Private tags".into(),
+        ID_PARTIAL_TELEMETRY => PRIVATE_PARTIAL.into(),
         _ => row.detail.clone(),
     }
 }
@@ -617,7 +630,7 @@ impl HostContext<'_> {
 /// muted). Non-Linux → worst so far. SSH failure → fail unless `ssh-error`
 /// is muted (then worst so far without vitals). No snapshot → unknown (worst
 /// if `no-telemetry` muted). Then the first unmuted failing host metric row
-/// or workload fails; any warn → warn.
+/// or workload fails; any warn, or an unmuted `partial-telemetry`, → warn.
 pub fn summarize_host(ctx: &HostContext) -> Level {
     if ctx.mutes.is_host_muted(ctx.host) {
         return Level::Pass;
@@ -656,9 +669,11 @@ pub fn summarize_host(ctx: &HostContext) -> Level {
     judge_snapshot(snapshot, ctx.host, ctx.mutes, worst)
 }
 
-/// Unmuted host metric rows then workloads: first fail wins, any warn → warn.
+/// Unmuted host metric rows, workloads, then partial telemetry: first fail
+/// wins, any warn → warn.
 fn judge_snapshot(snapshot: &ServerSnapshot, host: &str, mutes: &MuteSet, mut worst: Level) -> Level {
-    let rows = snapshot.host.as_ref().map(|info| host_rows(info, None, 0.0)).unwrap_or_default();
+    let mut rows = snapshot.host.as_ref().map(|info| host_rows(info, None, 0.0)).unwrap_or_default();
+    rows.extend(partial_row(snapshot));
     let states = rows
         .iter()
         .filter(|row| !mutes.is_muted(host, &row.id))
@@ -763,6 +778,9 @@ pub fn active_issues(ctx: &HostContext, privacy: bool) -> Vec<Issue> {
             push(&id, state, format!("{} ({why})", display_container_name(c, index, privacy)));
         }
     }
+    if snapshot.partial.is_some() && !ctx.muted(ID_PARTIAL_TELEMETRY) {
+        push(ID_PARTIAL_TELEMETRY, Level::Warn, LABEL_PARTIAL_TELEMETRY.into());
+    }
     issues
 }
 
@@ -838,6 +856,9 @@ pub fn describe_problems(snapshot: Option<&ServerSnapshot>, host: &str, mutes: &
             let why = if c.health != "none" { &c.health } else { &c.state };
             problems.push(format!("{}: {why}", display_container_name(c, index, privacy)));
         }
+    }
+    if snapshot.partial.is_some() && !mutes.is_muted(host, ID_PARTIAL_TELEMETRY) {
+        problems.push(LABEL_PARTIAL_TELEMETRY.to_owned());
     }
     problems.truncate(4);
     problems.join(", ")

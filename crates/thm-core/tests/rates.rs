@@ -53,6 +53,7 @@ fn snap_at(secs: u64, host: HostMetrics) -> ServerSnapshot {
         containers: vec![],
         error: String::new(),
         rtt_ms: None,
+        partial: None,
     }
 }
 
