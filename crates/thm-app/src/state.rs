@@ -252,7 +252,7 @@ impl AppState {
         if !self.is_monitored(target) {
             return Level::Unknown;
         }
-        health::summarize_host(&self.host_context(target))
+        health::summarize_host_with(&self.host_context(target), self.previous.get(target))
     }
 
     /// Roll-up as shown on indicators: pass until the startup sweep completes.
@@ -265,7 +265,7 @@ impl AppState {
         if !self.is_monitored(target) {
             return Vec::new();
         }
-        health::active_issues(&self.host_context(target), self.privacy())
+        health::active_issues_with(&self.host_context(target), self.previous.get(target), self.privacy())
     }
 
     /// Fleet-wide worst state over monitored hosts.
@@ -296,11 +296,10 @@ impl AppState {
 
     /// The notification a new snapshot would raise (before dedupe).
     pub fn notification_for(&self, target: &str, next: &ServerSnapshot) -> Option<HostNotification> {
-        health::notification_for(
+        health::notification_for_with(
             target,
             &self.display_host(target),
-            self.snapshots.get(target),
-            next,
+            health::Transition { before_previous: self.previous.get(target), previous: self.snapshots.get(target), next },
             self.sweep.done,
             &self.config.mutes,
             self.privacy(),

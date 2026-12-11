@@ -185,9 +185,9 @@ impl HostView {
             .when(c.error.is_some(), |el| {
                 el.child(note(Level::Fail, "Last fetch failed.", format!("{} Showing the previous vitals.", c.error_text())))
             })
-            .children(c.snapshot.and_then(health::partial_row).map(|row| {
+            .children(c.snapshot.and_then(|snap| health::partial_row_with(snap, c.state.previous.get(c.target))).map(|row| {
                 let muted = c.muted(&row.id);
-                note(Level::Warn, &format!("{}.", row.label), health::display_metric_detail(&row, c.privacy))
+                note(row.level, &format!("{}.", row.label), health::display_metric_detail(&row, c.privacy))
                     .when(muted, |el| el.child(theme::chip("Muted", ChipKind::Muted)))
             }))
             .child(vitals(c, info))
