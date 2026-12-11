@@ -39,32 +39,37 @@ DF_ARGS="-B1 --output=source,fstype,target,size,used,avail -x tmpfs -x devtmpfs 
 (timeout 4 df $DF_ARGS 2>/dev/null || df -l $DF_ARGS 2>/dev/null) | tail -n +2 || true
 echo "@@NET@@"
 tail -n +3 /proc/net/dev 2>/dev/null || true
+if command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then
+  t() { timeout 5 "$@"; }
+else
+  t() { "$@"; }
+fi
 dump_engine() {
   bin="$1"
   prefix="$2"
   echo "@@"${prefix}"_PS@@"
-  [ -n "$bin" ] && $bin ps --all --format "{{json .}}" 2>/dev/null || true
+  [ -n "$bin" ] && t $bin ps --all --format "{{json .}}" 2>/dev/null || true
   echo "@@"${prefix}"_STATS@@"
-  [ -n "$bin" ] && $bin stats --no-stream --format "{{json .}}" 2>/dev/null || true
+  [ -n "$bin" ] && t $bin stats --no-stream --format "{{json .}}" 2>/dev/null || true
   echo "@@"${prefix}"_INSPECT@@"
-  ids=$([ -n "$bin" ] && $bin ps -aq 2>/dev/null || true)
+  ids=$([ -n "$bin" ] && t $bin ps -aq 2>/dev/null || true)
   if [ -n "$ids" ]; then
-    $bin inspect --format '{"Name":{{json .Name}},"Restarts":{{.RestartCount}},"StartedAt":{{json .State.StartedAt}},"Status":{{json .State.Status}},"OOM":{{.State.OOMKilled}},"Health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}"none"{{end}}}' $ids 2>/dev/null || true
+    t $bin inspect --format '{"Name":{{json .Name}},"Restarts":{{.RestartCount}},"StartedAt":{{json .State.StartedAt}},"Status":{{json .State.Status}},"OOM":{{.State.OOMKilled}},"Health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}"none"{{end}}}' $ids 2>/dev/null || true
   fi
 }
 DOCKER=""
 if command -v docker >/dev/null 2>&1; then
-  if docker version >/dev/null 2>&1; then DOCKER="docker"
-  elif sudo -n docker version >/dev/null 2>&1; then DOCKER="sudo -n docker"; fi
+  if t docker version >/dev/null 2>&1; then DOCKER="docker"
+  elif t sudo -n docker version >/dev/null 2>&1; then DOCKER="sudo -n docker"; fi
 fi
 PODMAN=""
 if command -v podman >/dev/null 2>&1; then
   if [ "$(id -u)" -eq 0 ]; then PODMAN="podman"
-  elif [ -n "$(podman ps -aq 2>/dev/null)" ]; then PODMAN="podman"
-  elif sudo -n podman version >/dev/null 2>&1; then PODMAN="sudo -n podman"
-  elif podman version >/dev/null 2>&1; then PODMAN="podman"; fi
+  elif [ -n "$(t podman ps -aq 2>/dev/null)" ]; then PODMAN="podman"
+  elif t sudo -n podman version >/dev/null 2>&1; then PODMAN="sudo -n podman"
+  elif t podman version >/dev/null 2>&1; then PODMAN="podman"; fi
 fi
-if [ -n "$DOCKER" ] && $DOCKER info 2>/dev/null | grep -qi podman; then
+if [ -n "$DOCKER" ] && t $DOCKER info 2>/dev/null | grep -qi podman; then
   [ -n "$PODMAN" ] || PODMAN="$DOCKER"
   DOCKER=""
 fi
@@ -74,11 +79,11 @@ dump_kvm_uri() {
   uri="$1"
   command -v virsh >/dev/null 2>&1 || return 1
   bin=""
-  if virsh -c "$uri" domstats --state >/dev/null 2>&1; then bin="virsh"
-  elif sudo -n virsh -c "$uri" domstats --state >/dev/null 2>&1; then bin="sudo -n virsh"
+  if t virsh -c "$uri" domstats --state >/dev/null 2>&1; then bin="virsh"
+  elif t sudo -n virsh -c "$uri" domstats --state >/dev/null 2>&1; then bin="sudo -n virsh"
   fi
   [ -n "$bin" ] || return 1
-  stats=$($bin -c "$uri" domstats --state --balloon --vcpu 2>/dev/null)
+  stats=$(t $bin -c "$uri" domstats --state --balloon --vcpu 2>/dev/null)
   [ -n "$stats" ] || return 1
   echo "URI: $uri"
   printf '%s
@@ -90,10 +95,10 @@ dump_kvm_uri qemu:///system || true
 dump_kvm_uri qemu:///session || true
 echo "@@PVE_QM@@"
 if command -v qm >/dev/null 2>&1; then
-  qm list 2>/dev/null || sudo -n qm list 2>/dev/null || true
+  t qm list 2>/dev/null || t sudo -n qm list 2>/dev/null || true
 fi
 echo "@@PVE_PCT@@"
 if command -v pct >/dev/null 2>&1; then
-  pct list 2>/dev/null || sudo -n pct list 2>/dev/null || true
+  t pct list 2>/dev/null || t sudo -n pct list 2>/dev/null || true
 fi
 echo "@@END@@"

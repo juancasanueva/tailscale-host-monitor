@@ -1,11 +1,21 @@
 //! Port of the backend parsing/grouping tests in the reference
 //! `tests/collect.test.ts` (fixtures kept verbatim).
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::RwLock;
+use std::thread;
+use std::time::{Duration, Instant};
+
 use thm_core::collect::{
-    group_disks_by_source, parse_containers, parse_disk_rows, parse_host, parse_size, split_sections,
-    ssh_command_for_host, Sections, REMOTE_SCRIPT,
+    collect_snapshot_with_limits, group_disks_by_source, parse_containers, parse_disk_rows, parse_host,
+    parse_size, split_sections, ssh_command_for_host, Sections, MAX_DISKS, MAX_FAILED_UNITS, REMOTE_SCRIPT,
 };
-use thm_core::{ContainerMetrics, ContainerRuntime, HostMetrics};
+use thm_core::runner::RunLimits;
+use thm_core::{ContainerMetrics, ContainerRuntime, HostMetrics, ServerSnapshot};
 
 const SAMPLE: &str = r#"@@HOST@@
 demo-app-01
@@ -577,7 +587,7 @@ fn remote_script_guards_pipefail_protects_df_avoids_sudo_spam_and_queries_both_k
     for needle in [
         "set -o pipefail 2>/dev/null || true",
         "timeout 4 df",
-        "if docker version >/dev/null 2>&1; then DOCKER=\"docker\"",
+        "if t docker version >/dev/null 2>&1; then DOCKER=\"docker\"",
         "dump_kvm_uri qemu:///system || true",
         "dump_kvm_uri qemu:///session || true",
         "@@PVE_QM@@",
@@ -611,4 +621,253 @@ fn server_snapshot_serializes_with_camel_case_keys() {
     assert!(json["host"].get("cpuTicksTotal").is_none());
     let back: thm_core::ServerSnapshot = serde_json::from_value(json).unwrap();
     assert_eq!(back, snapshot);
+}
+
+// --- bounds: disks and failed units ---
+
+fn host_with(disk_rows: &[String], sys_lines: &[String]) -> HostMetrics {
+    let sections: Sections = [
+        ("HOST", ["box", "2", "0.1 0.1 0.1 1/1 1", "100 0"].map(String::from).to_vec()),
+        ("SYS", sys_lines.to_vec()),
+        ("MEM", vec!["Mem: 1 1 1 1 1 1".into(), "Swap: 0 0 0".into()]),
+        ("DISK", disk_rows.to_vec()),
+    ]
+    .into_iter()
+    .collect();
+    parse_host(&sections).expect("host metrics")
+}
+
+#[test]
+fn caps_disks_at_64_after_grouping_and_sorting() {
+    // 70 pools, each mounted twice: 140 rows -> 70 groups -> the first 64 by mount.
+    let rows: Vec<String> = (0..70)
+        .rev()
+        .flat_map(|i| {
+            [
+                format!("/dev/pool{i:02} btrfs /d{i:02} 1000 100 900"),
+                format!("/dev/pool{i:02} btrfs /d{i:02}/sub 1000 100 900"),
+            ]
+        })
+        .collect();
+    let host = host_with(&rows, &[]);
+    assert_eq!(MAX_DISKS, 64);
+    assert_eq!(host.disks.len(), 64);
+    let mounts: Vec<String> = host.disks.iter().map(|d| d.mount.clone()).collect();
+    let expected: Vec<String> = (0..64).map(|i| format!("/d{i:02}")).collect();
+    assert_eq!(mounts, expected);
+    assert_eq!(host.disks[0].shared_mounts, Some(vec!["/d00/sub".to_owned()]));
+}
+
+#[test]
+fn does_not_cap_rows_that_group_into_fewer_than_64_disks() {
+    // 100 rows but only 50 pools: the cap applies to groups, not raw rows.
+    let rows: Vec<String> = (0..50)
+        .flat_map(|i| {
+            [
+                format!("/dev/pool{i:02} btrfs /d{i:02} 1000 100 900"),
+                format!("/dev/pool{i:02} btrfs /d{i:02}/sub 1000 100 900"),
+            ]
+        })
+        .collect();
+    assert_eq!(host_with(&rows, &[]).disks.len(), 50);
+}
+
+#[test]
+fn caps_failed_units_at_16_after_deduplication() {
+    let mut sys: Vec<String> = vec!["FAILED=unit00.service".into(), "FAILED=unit00.service".into()];
+    sys.extend((1..20).map(|i| format!("FAILED=unit{i:02}.service")));
+    let host = host_with(&["/dev/sda1 ext4 / 1000 100 900".to_owned()], &sys);
+    let expected: Vec<String> = (0..16).map(|i| format!("unit{i:02}.service")).collect();
+    assert_eq!(MAX_FAILED_UNITS, 16);
+    assert_eq!(host.failed_units, Some(expected));
+}
+
+// --- remote script: per-probe timeouts ---
+
+#[test]
+fn remote_script_bounds_every_container_and_vm_probe_with_timeout_5() {
+    for needle in [
+        "if command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then\n  t() { timeout 5 \"$@\"; }\nelse\n  t() { \"$@\"; }\nfi",
+        "t $bin ps --all",
+        "t $bin stats --no-stream",
+        "t $bin ps -aq",
+        "t $bin inspect --format",
+        "if t docker version",
+        "elif t sudo -n docker version",
+        "$(t podman ps -aq 2>/dev/null)",
+        "elif t sudo -n podman version",
+        "elif t podman version",
+        "t $DOCKER info",
+        "if t virsh -c \"$uri\" domstats --state",
+        "elif t sudo -n virsh -c \"$uri\" domstats --state",
+        "stats=$(t $bin -c \"$uri\" domstats --state --balloon --vcpu",
+        "t qm list 2>/dev/null || t sudo -n qm list",
+        "t pct list 2>/dev/null || t sudo -n pct list",
+    ] {
+        assert!(REMOTE_SCRIPT.contains(needle), "missing {needle:?}");
+    }
+    // Every remaining mention of a probe binary is a `command -v` existence check.
+    for line in REMOTE_SCRIPT.lines() {
+        for probe in ["docker ", "podman ", "virsh ", "qm ", "pct "] {
+            for (at, _) in line.match_indices(probe) {
+                let before = &line[..at];
+                let wrapped = before.ends_with("t ") || before.ends_with("sudo -n ") || before.ends_with("-v ");
+                assert!(wrapped, "unbounded probe {probe:?} in line {line:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn remote_script_is_valid_posix_shell() {
+    let status = Command::new("/bin/sh").args(["-n", "-c", REMOTE_SCRIPT]).status().expect("run sh -n");
+    assert!(status.success());
+}
+
+// --- SSH paths against fake executables ---
+
+/// Excludes writing a fake executable (open write fd) from any concurrent
+/// spawn, which would otherwise fail with ETXTBSY on Linux.
+static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+struct FakeBin {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl FakeBin {
+    /// A `#!/bin/sh` fake in a fresh temp dir; `$DIR` in `body` is that dir.
+    fn new(body: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "thm-core-collect-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _guard = SPAWN_LOCK.write().unwrap_or_else(|e| e.into_inner());
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("fake-ssh");
+        fs::write(&path, format!("#!/bin/sh\nDIR='{}'\n{body}\n", dir.display())).expect("write fake");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        FakeBin { dir, path }
+    }
+
+    fn collect(&self, limits: &RunLimits) -> (ServerSnapshot, Duration) {
+        let _guard = SPAWN_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let started = Instant::now();
+        let snapshot = collect_snapshot_with_limits(&self.path, "fake-host", limits);
+        (snapshot, started.elapsed())
+    }
+
+    fn holder_pid(&self) -> u32 {
+        let raw = fs::read_to_string(self.dir.join("holder.pid")).expect("holder pid");
+        raw.trim().parse().expect("numeric pid")
+    }
+}
+
+impl Drop for FakeBin {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn ssh_limits(timeout_ms: u64) -> RunLimits {
+    RunLimits { timeout: Duration::from_millis(timeout_ms), max_stdout: 1_048_576, max_stderr: 16_384 }
+}
+
+fn eventually_dead(pid: u32) -> bool {
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        let alive = Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !alive {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+const VITALS: &str = r#"printf '%s\n' '@@HOST@@' 'fake-box' '4' '0.50 0.40 0.30 1/200 1' '86400 0' '@@MEM@@' 'Mem: 1000 200 800 0 0 800' 'Swap: 0 0 0' '@@DISK@@' '/dev/sda1 ext4 / 10000 2000 8000'"#;
+
+#[test]
+fn ssh_timeout_without_vitals_reports_timed_out_and_kills_the_group() {
+    let fake = FakeBin::new("sleep 30 &\necho $! > \"$DIR/holder.pid\"\nsleep 30");
+    let (snapshot, elapsed) = fake.collect(&ssh_limits(300));
+    assert_eq!(snapshot.error, "ssh fake-host timed out");
+    assert!(snapshot.host.is_none());
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+    assert!(eventually_dead(fake.holder_pid()), "background sleep survived the timeout");
+}
+
+#[test]
+fn ssh_timeout_keeps_the_vitals_already_received() {
+    let fake = FakeBin::new(&format!("{VITALS}\nsleep 30"));
+    let (snapshot, elapsed) = fake.collect(&ssh_limits(500));
+    assert_eq!(snapshot.error, "");
+    let host = snapshot.host.expect("partial vitals");
+    assert_eq!(host.hostname, "fake-box");
+    assert_eq!(host.cpu_count, 4);
+    assert_eq!(host.disks.len(), 1);
+    assert!(snapshot.containers.is_empty());
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+}
+
+#[test]
+fn ssh_timeout_with_a_truncated_host_section_is_still_a_timeout() {
+    let fake = FakeBin::new("printf '%s\\n' '@@HOST@@' 'fake-box'\nsleep 30");
+    let (snapshot, _) = fake.collect(&ssh_limits(300));
+    assert_eq!(snapshot.error, "ssh fake-host timed out");
+    assert!(snapshot.host.is_none());
+}
+
+#[test]
+fn ssh_stdout_overflow_names_the_stream_and_its_limit() {
+    let fake = FakeBin::new("head -c 5000 /dev/zero | tr '\\000' a");
+    let limits = RunLimits { timeout: Duration::from_secs(5), max_stdout: 1024, max_stderr: 512 };
+    let (snapshot, _) = fake.collect(&limits);
+    assert_eq!(snapshot.error, "ssh fake-host stdout exceeded 1024 bytes");
+    assert!(snapshot.host.is_none());
+}
+
+#[test]
+fn ssh_stderr_overflow_names_the_stream_and_its_limit() {
+    let fake = FakeBin::new(&format!("{VITALS}\nhead -c 5000 /dev/zero | tr '\\000' e >&2"));
+    let limits = RunLimits { timeout: Duration::from_secs(5), max_stdout: 1024, max_stderr: 512 };
+    let (snapshot, _) = fake.collect(&limits);
+    assert_eq!(snapshot.error, "ssh fake-host stderr exceeded 512 bytes");
+    assert!(snapshot.host.is_none());
+}
+
+#[test]
+fn ssh_non_zero_exit_without_vitals_reports_stderr_or_the_exit_code() {
+    let fake = FakeBin::new("echo 'Permission denied (publickey).' >&2\nexit 255");
+    let (snapshot, _) = fake.collect(&ssh_limits(5_000));
+    assert_eq!(snapshot.error, "Permission denied (publickey).");
+    assert!(snapshot.host.is_none());
+
+    let silent = FakeBin::new("exit 255");
+    assert_eq!(silent.collect(&ssh_limits(5_000)).0.error, "ssh exited 255");
+}
+
+#[test]
+fn ssh_non_zero_exit_with_vitals_keeps_the_snapshot() {
+    let fake = FakeBin::new(&format!("{VITALS}\necho 'some probe failed' >&2\nexit 1"));
+    let (snapshot, _) = fake.collect(&ssh_limits(5_000));
+    assert_eq!(snapshot.error, "");
+    assert_eq!(snapshot.host.expect("vitals").hostname, "fake-box");
+    assert!(snapshot.rtt_ms.is_some_and(|ms| ms >= 1));
+}
+
+#[test]
+fn ssh_pipe_holder_returns_promptly_with_the_complete_snapshot() {
+    let fake = FakeBin::new(&format!("sleep 30 &\necho $! > \"$DIR/holder.pid\"\n{VITALS}\nexit 0"));
+    let (snapshot, elapsed) = fake.collect(&ssh_limits(5_000));
+    assert_eq!(snapshot.error, "");
+    assert_eq!(snapshot.host.expect("vitals").hostname, "fake-box");
+    assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+    assert!(eventually_dead(fake.holder_pid()), "pipe holder survived");
 }

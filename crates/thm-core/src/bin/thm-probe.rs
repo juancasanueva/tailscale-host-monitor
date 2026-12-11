@@ -10,7 +10,9 @@ fn usage() -> &'static str {
 
 Collect host, Docker/Podman, KVM/libvirt, and Proxmox VE metrics from a remote
 server over one read-only SSH round trip, or discover every node from the local
-Tailscale network. Nothing is installed or written on any node."
+Tailscale network. Nothing is installed or written on any node.
+
+--host is required for status and rejected for tailnet."
 }
 
 fn print_json<T: Serialize>(value: &T, compact: bool) -> ExitCode {
@@ -61,6 +63,10 @@ fn main() -> ExitCode {
         "help" => {
             println!("{}", usage());
             ExitCode::SUCCESS
+        }
+        "tailnet" if !ssh_host.is_empty() => {
+            eprintln!("--host is only valid with status");
+            ExitCode::from(2)
         }
         "tailnet" => print_json(&collect_tailnet_snapshot(), compact),
         _ if ssh_host.is_empty() => {

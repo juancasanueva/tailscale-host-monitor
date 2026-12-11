@@ -10,12 +10,19 @@ use serde_json::Value;
 use crate::clock::now_iso8601;
 use crate::js;
 use crate::model::{TailnetConnectionType, TailnetDevice, TailnetSnapshot};
-use crate::runner::{run_bounded, spawn_failure};
+use crate::runner::{run_bounded_with, spawn_failure, RunLimits};
 
 pub const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_TAILSCALE_STDOUT_BYTES: usize = 4_194_304; // 4 MiB
 pub const MAX_TAILSCALE_STDERR_BYTES: usize = 16_384;
 pub const MAX_DEVICES: usize = 512;
+
+/// Production budgets for one `tailscale status --json` run.
+pub const TAILSCALE_LIMITS: RunLimits = RunLimits {
+    timeout: TAILSCALE_TIMEOUT,
+    max_stdout: MAX_TAILSCALE_STDOUT_BYTES,
+    max_stderr: MAX_TAILSCALE_STDERR_BYTES,
+};
 
 /// The CLI shipped inside the macOS Tailscale app bundle.
 pub const MACOS_APP_CLI: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
@@ -230,26 +237,34 @@ pub fn collect_tailnet_snapshot() -> TailnetSnapshot {
 
 /// [`collect_tailnet_snapshot`] with an explicit CLI path.
 pub fn collect_tailnet_snapshot_with(program: &Path) -> TailnetSnapshot {
-    let run = match run_bounded(
-        program,
-        &["status", "--json"],
-        TAILSCALE_TIMEOUT,
-        MAX_TAILSCALE_STDOUT_BYTES,
-        MAX_TAILSCALE_STDERR_BYTES,
-    ) {
+    collect_tailnet_snapshot_with_limits(program, &TAILSCALE_LIMITS)
+}
+
+/// [`collect_tailnet_snapshot_with`] with explicit budgets.
+pub fn collect_tailnet_snapshot_with_limits(program: &Path, limits: &RunLimits) -> TailnetSnapshot {
+    let run = match run_bounded_with(program, &["status", "--json"], limits) {
         Ok(run) => run,
         Err(error) => return unavailable("Unavailable", spawn_failure("tailscale", &error, INSTALL_HINT)),
     };
 
-    if run.timed_out || run.stdout.overflow || run.stderr.overflow || !run.success() {
-        let error = if run.timed_out {
-            "tailscale status timed out".to_owned()
-        } else if run.stdout.overflow || run.stderr.overflow {
-            format!("tailscale status output exceeded {MAX_TAILSCALE_STDOUT_BYTES} bytes")
-        } else {
-            let detail = js::squash(&run.stderr.text, 240);
-            if detail.is_empty() { format!("tailscale exited {}", run.exit_label()) } else { detail }
-        };
+    let read_error = [("stdout", &run.stdout), ("stderr", &run.stderr)]
+        .into_iter()
+        .find_map(|(stream, text)| text.read_error.as_ref().map(|error| (stream, error)));
+    let error = if run.stdout.overflow {
+        Some(format!("tailscale status stdout exceeded {} bytes", limits.max_stdout))
+    } else if run.stderr.overflow {
+        Some(format!("tailscale status stderr exceeded {} bytes", limits.max_stderr))
+    } else if let Some((stream, error)) = read_error {
+        Some(format!("tailscale status {stream} read failed: {}", js::squash(error, 160)))
+    } else if run.timed_out {
+        Some("tailscale status timed out".to_owned())
+    } else if !run.success() {
+        let detail = js::squash(&run.stderr.text, 240);
+        Some(if detail.is_empty() { format!("tailscale exited {}", run.exit_label()) } else { detail })
+    } else {
+        None
+    };
+    if let Some(error) = error {
         return unavailable("Unavailable", error);
     }
 

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::clock::now_iso8601;
 use crate::js;
 use crate::model::ServerSnapshot;
-use crate::runner::{run_bounded, spawn_failure};
+use crate::runner::{run_bounded_with, spawn_failure, RunLimits};
 
 pub use containers::parse_containers;
 pub use host::{group_disks_by_source, is_virtual_net_iface, parse_disk_rows, parse_host, parse_size, DiskRow};
@@ -23,9 +23,15 @@ pub const MAX_CONTAINERS: usize = 256;
 pub const MAX_DISKS: usize = 64;
 pub const MAX_FAILED_UNITS: usize = 16;
 
+/// Production budgets for one SSH round trip.
+pub const SSH_LIMITS: RunLimits =
+    RunLimits { timeout: SSH_TIMEOUT, max_stdout: MAX_SSH_STDOUT_BYTES, max_stderr: MAX_SSH_STDERR_BYTES };
+
 const SSH_INSTALL_HINT: &str = "Install an OpenSSH client to collect host metrics";
 
-/// One read-only remote script per refresh (byte-identical to the reference).
+/// One read-only remote script per refresh (the reference script, plus a `t`
+/// helper that bounds every container/VM probe with `timeout 5` when the host
+/// has a working `timeout`).
 ///
 /// Collects kernel telemetry (/proc/loadavg, /proc/uptime, /proc/stat,
 /// /proc/meminfo, /proc/net/dev, hwmon/thermal, failed systemd units),
@@ -59,21 +65,38 @@ pub fn run_ssh(ssh_host: &str) -> SshOutput {
 
 /// [`run_ssh`] with an explicit ssh executable.
 pub fn run_ssh_with(program: &Path, ssh_host: &str) -> SshOutput {
+    run_ssh_with_limits(program, ssh_host, &SSH_LIMITS)
+}
+
+/// [`run_ssh_with`] with explicit budgets (tests use short timeouts).
+pub fn run_ssh_with_limits(program: &Path, ssh_host: &str, limits: &RunLimits) -> SshOutput {
     let argv = ssh_command_for_host(ssh_host);
     let mut args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
     args.push(REMOTE_SCRIPT);
     let failed = |error: String| SshOutput { stdout: String::new(), error };
 
-    let run = match run_bounded(program, &args, SSH_TIMEOUT, MAX_SSH_STDOUT_BYTES, MAX_SSH_STDERR_BYTES) {
+    let run = match run_bounded_with(program, &args, limits) {
         Ok(run) => run,
         Err(error) => return failed(spawn_failure("ssh", &error, SSH_INSTALL_HINT)),
     };
 
-    if run.timed_out {
-        return failed(format!("ssh {ssh_host} timed out"));
+    if run.stdout.overflow {
+        return failed(format!("ssh {ssh_host} stdout exceeded {} bytes", limits.max_stdout));
     }
-    if run.stdout.overflow || run.stderr.overflow {
-        return failed(format!("ssh {ssh_host} output exceeded {MAX_SSH_STDOUT_BYTES} bytes"));
+    if run.stderr.overflow {
+        return failed(format!("ssh {ssh_host} stderr exceeded {} bytes", limits.max_stderr));
+    }
+    for (stream, text) in [("stdout", &run.stdout), ("stderr", &run.stderr)] {
+        if let Some(error) = &text.read_error {
+            return failed(format!("ssh {ssh_host} {stream} read failed: {}", js::squash(error, 160)));
+        }
+    }
+    if run.timed_out {
+        // Keep the vitals that arrived before a slow workload probe stalled.
+        if parse_host(&split_sections(&run.stdout.text)).is_some() {
+            return SshOutput { stdout: run.stdout.text, error: String::new() };
+        }
+        return failed(format!("ssh {ssh_host} timed out"));
     }
     if !run.success() && !run.stdout.text.contains("@@HOST@@") {
         let detail = js::squash(&run.stderr.text, 240);
@@ -90,8 +113,13 @@ pub fn collect_snapshot(ssh_host: &str) -> ServerSnapshot {
 
 /// [`collect_snapshot`] with an explicit ssh executable.
 pub fn collect_snapshot_with(program: &Path, ssh_host: &str) -> ServerSnapshot {
+    collect_snapshot_with_limits(program, ssh_host, &SSH_LIMITS)
+}
+
+/// [`collect_snapshot_with`] with explicit budgets (tests use short timeouts).
+pub fn collect_snapshot_with_limits(program: &Path, ssh_host: &str, limits: &RunLimits) -> ServerSnapshot {
     let started = Instant::now();
-    let SshOutput { stdout, error } = run_ssh_with(program, ssh_host);
+    let SshOutput { stdout, error } = run_ssh_with_limits(program, ssh_host, limits);
     let rtt_ms = Some((js::round(started.elapsed().as_secs_f64() * 1000.0) as u64).max(1));
     if !error.is_empty() {
         return ServerSnapshot {

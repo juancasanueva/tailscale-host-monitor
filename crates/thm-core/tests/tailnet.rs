@@ -1,7 +1,15 @@
 //! Port of the tailnet tests in the reference `tests/collect.test.ts`.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::RwLock;
+use std::time::{Duration, Instant};
+
 use serde_json::json;
-use thm_core::tailnet::device_kind;
+use thm_core::runner::RunLimits;
+use thm_core::tailnet::{collect_tailnet_snapshot_with_limits, device_kind};
 use thm_core::{parse_tailnet_status, TailnetConnectionType, TailnetDevice, TailnetSnapshot};
 
 fn basic() -> TailnetSnapshot {
@@ -136,4 +144,102 @@ fn tailnet_snapshot_serializes_with_reference_keys() {
     assert_eq!(json["devices"][0]["supportsMetrics"], true);
     assert_eq!(json["devices"][1]["lastSeen"], "2026-08-20T12:00:00Z");
     assert!(json.get("version").is_none());
+}
+
+// --- CLI paths against fake executables ---
+
+/// Excludes writing a fake executable (open write fd) from any concurrent
+/// spawn, which would otherwise fail with ETXTBSY on Linux.
+static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+struct FakeCli {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl FakeCli {
+    fn new(body: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "thm-core-tailnet-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _guard = SPAWN_LOCK.write().unwrap_or_else(|e| e.into_inner());
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("fake-tailscale");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write fake");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        FakeCli { dir, path }
+    }
+
+    fn collect(&self, limits: &RunLimits) -> (TailnetSnapshot, Duration) {
+        let _guard = SPAWN_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let started = Instant::now();
+        let snapshot = collect_tailnet_snapshot_with_limits(&self.path, limits);
+        (snapshot, started.elapsed())
+    }
+}
+
+impl Drop for FakeCli {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn cli_limits(timeout_ms: u64) -> RunLimits {
+    RunLimits { timeout: Duration::from_millis(timeout_ms), max_stdout: 4_194_304, max_stderr: 16_384 }
+}
+
+const STATUS_JSON: &str = r#"echo '{"BackendState":"Running","Self":{"ID":"s","HostName":"me","OS":"macOS"}}'"#;
+
+#[test]
+fn cli_non_zero_exit_reports_stderr_detail_or_the_exit_code() {
+    let fake = FakeCli::new("echo 'failed to connect to local tailscaled; it doesn'\\''t appear to be running' >&2\nexit 1");
+    let (snapshot, _) = fake.collect(&cli_limits(5_000));
+    assert_eq!(snapshot.backend_state, "Unavailable");
+    assert_eq!(snapshot.error, "failed to connect to local tailscaled; it doesn't appear to be running");
+    assert!(snapshot.devices.is_empty());
+
+    let silent = FakeCli::new("exit 1");
+    assert_eq!(silent.collect(&cli_limits(5_000)).0.error, "tailscale exited 1");
+}
+
+#[test]
+fn cli_invalid_json_is_an_invalid_backend_state() {
+    let fake = FakeCli::new("echo '{not json'");
+    let (snapshot, _) = fake.collect(&cli_limits(5_000));
+    assert_eq!(snapshot.backend_state, "Invalid");
+    assert!(snapshot.error.starts_with("Could not read tailscale status: "), "{}", snapshot.error);
+    assert!(snapshot.devices.is_empty());
+}
+
+#[test]
+fn cli_timeout_is_unavailable() {
+    let fake = FakeCli::new("sleep 30");
+    let (snapshot, elapsed) = fake.collect(&cli_limits(300));
+    assert_eq!(snapshot.backend_state, "Unavailable");
+    assert_eq!(snapshot.error, "tailscale status timed out");
+    assert!(elapsed < Duration::from_secs(3), "took {elapsed:?}");
+}
+
+#[test]
+fn cli_overflow_names_the_stream_and_its_limit() {
+    let limits = RunLimits { timeout: Duration::from_secs(5), max_stdout: 1024, max_stderr: 512 };
+    let stdout = FakeCli::new("head -c 5000 /dev/zero | tr '\\000' a");
+    assert_eq!(stdout.collect(&limits).0.error, "tailscale status stdout exceeded 1024 bytes");
+    let stderr = FakeCli::new(&format!("{STATUS_JSON}\nhead -c 5000 /dev/zero | tr '\\000' e >&2"));
+    let (snapshot, _) = stderr.collect(&limits);
+    assert_eq!(snapshot.backend_state, "Unavailable");
+    assert_eq!(snapshot.error, "tailscale status stderr exceeded 512 bytes");
+}
+
+#[test]
+fn cli_pipe_holder_returns_promptly_with_the_parsed_snapshot() {
+    let fake = FakeCli::new(&format!("sleep 30 &\n{STATUS_JSON}\nexit 0"));
+    let (snapshot, elapsed) = fake.collect(&cli_limits(5_000));
+    assert_eq!(snapshot.error, "");
+    assert_eq!(snapshot.backend_state, "Running");
+    assert_eq!(snapshot.devices.len(), 1);
+    assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
 }

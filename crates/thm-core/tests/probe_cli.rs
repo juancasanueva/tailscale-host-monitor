@@ -61,6 +61,17 @@ fn bad_arguments_exit_2_with_usage() {
 }
 
 #[test]
+fn tailnet_rejects_a_host_with_exit_2() {
+    for args in [["tailnet", "--host", "example-host"], ["--host", "example-host", "tailnet"]] {
+        let output = probe(&args);
+        let (out, err) = text(&output);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(out, "");
+        assert_eq!(err, "--host is only valid with status\n");
+    }
+}
+
+#[test]
 fn help_prints_usage_to_stdout() {
     let output = probe(&["--help"]);
     let (out, err) = text(&output);
