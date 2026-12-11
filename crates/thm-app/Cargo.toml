@@ -1,10 +1,19 @@
 [package]
 name = "thm-app"
+description = "Tailscale Host Monitor: native macOS window app built with gpui-kit."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
 
-# Placeholder so the workspace resolves; T1/T5 replace this with the gpui-kit app.
+[[bin]]
+name = "thm-app"
+path = "src/main.rs"
+
 [dependencies]
+thm-core = { path = "../thm-core" }
+# Default features: gpui-pre engine, styled components, bundled icon assets.
+# gpui-kit already enables gpui's `runtime_shaders` on desktop, so no Metal
+# toolchain is required to build.
+gpui-kit = "0.13"

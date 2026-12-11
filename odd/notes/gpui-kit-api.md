@@ -74,3 +74,18 @@ gpui-pre = { opt-level = 3 }
 gpui-component = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ```
+
+## Verified corrections (T1 worker, against registry sources gpui-kit 0.13.0 / gpui-component 0.13.0 / gpui-pre 0.3.16)
+1. Use `gpui_kit::actions!(ns, [..])` explicitly (the kit's own macro); keep `extern crate gpui_kit as gpui;`.
+2. `Theme::change(mode, None, cx)` refreshes all windows; call it AFTER `gpui_kit::init(cx)` (init resets to Light).
+3. `TabBar::on_click` is `Fn(&usize, &mut Window, &mut App)`; `cx.listener(|this, ix: &usize, _, cx| ..)` works; it overrides child Tab on_click. Paths `component::tab::{Tab, TabBar}`.
+4. `background_spawn` comes from the `AppContext` trait (in scope via `use gpui_kit::*`); alt `cx.background_executor().spawn(fut)`.
+5. `open_window` returns a Task — `.detach_and_log_err(cx)` required; it wraps in Root.
+6. `WindowOptions { window_min_size: Some(size(..)), kind: WindowKind::Normal, .. }`.
+7. Menus: `cx.set_menus([Menu::new(name).items([MenuItem::os_submenu("Services", SystemMenuType::Services), MenuItem::separator(), MenuItem::action("Quit", Quit)])])`; bind keys before set_menus. No built-in Hide/Minimize actions: `cx.hide()`, `cx.hide_other_apps()`, `cx.unhide_other_apps()`, `window.minimize_window()`. Quit on last window: `cx.on_window_closed(|cx, _id| ..).detach()` + `cx.windows()`.
+8. Activation policy Regular by default → Dock icon.
+9. `cx.theme().success/warning/danger/muted/muted_foreground/...` are `Hsla` (Deref to ThemeColor). `muted` is a background; use `muted_foreground` for text.
+10. `component::scroll::ScrollableElement` on `div().id(..)` → `.overflow_y_scrollbar()`.
+11. `use gpui_kit::prelude::FluentBuilder as _;` needed for `.when`.
+12. runtime_shaders confirmed enabled by gpui-kit; builds without the Metal toolchain.
+13. gentle-screen input injection (click/keys) needs Accessibility permission for Gentle Shell; screenshots work without it.
