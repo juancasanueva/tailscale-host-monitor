@@ -73,7 +73,21 @@ Built in Rust with [gpui-kit](https://gpui-kit.com).
 - To build: Rust **1.100 or newer** and the Xcode command-line tools (`strip`, `codesign`,
   `swift`, `sips`, `iconutil`).
 
-## Build and install
+## Install
+
+With [Homebrew](https://brew.sh), on an Apple silicon Mac:
+
+```sh
+brew install --cask juancasanueva/tap/tailscale-host-monitor
+```
+
+Or download `Tailscale-Host-Monitor-<version>-macos-arm64.zip` from the
+[latest release](https://github.com/juancasanueva/tailscale-host-monitor/releases/latest),
+unzip it and drag **Tailscale Host Monitor.app** into Applications. Releases from 1.1.1 on
+are signed with a Developer ID and notarized by Apple, so they open without Gatekeeper
+warnings.
+
+## Build from source
 
 ```sh
 make bundle   # release build → "dist/Tailscale Host Monitor.app"
@@ -82,9 +96,9 @@ make run      # build the bundle, then open it
 
 Copy `dist/Tailscale Host Monitor.app` to `/Applications` to install it.
 
-The bundle is signed ad hoc, which means it has a local signature but no Developer ID.
-When you copy it to another Mac, Gatekeeper may block it the first time. Right-click the
-app, choose **Open**, then confirm.
+A local `make bundle` is signed ad hoc, which means it has a local signature but no
+Developer ID. When you copy it to another Mac, Gatekeeper may block it the first time.
+Right-click the app, choose **Open**, then confirm.
 
 | Target | What it does |
 |---|---|
@@ -92,6 +106,7 @@ app, choose **Open**, then confirm.
 | `make test` | `cargo test --workspace` |
 | `make lint` | `cargo clippy --workspace --all-targets -- -D warnings` |
 | `make bundle` | Release build. Strips the binary with `strip -x`, builds the `.app`, and signs it ad hoc |
+| `make release` | Signs `bundle` with a Developer ID and the hardened runtime, notarizes and staples it, and writes `dist/Tailscale-Host-Monitor-<version>-macos-arm64.zip` plus its SHA-256. Needs `ASC_KEY_PATH`, `ASC_KEY_ID` and `ASC_ISSUER_ID` (an App Store Connect API key); `SIGN_IDENTITY` overrides the signing identity |
 | `make run` | Runs `bundle`, then opens the app |
 | `make icon` | Rebuilds `packaging/AppIcon.icns` from `scripts/make-icon.swift` |
 | `make clean` | `cargo clean` and deletes `dist/` |

@@ -1,7 +1,7 @@
 CARGO ?= cargo
 APP := dist/Tailscale Host Monitor.app
 
-.PHONY: build test lint bundle run icon clean
+.PHONY: build test lint bundle release run icon clean
 
 ## build: debug build of the whole workspace
 build:
@@ -18,6 +18,10 @@ lint:
 ## bundle: release build → "dist/Tailscale Host Monitor.app" (stripped, ad-hoc signed)
 bundle:
 	CARGO="$(CARGO)" scripts/bundle.sh
+
+## release: Developer ID signed, notarized and stapled zip in dist/ (needs ASC_KEY_PATH, ASC_KEY_ID, ASC_ISSUER_ID)
+release:
+	scripts/release.sh
 
 ## run: build the bundle and open it
 run: bundle
