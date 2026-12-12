@@ -8,8 +8,12 @@ use std::process::{Command, Stdio};
 
 use thm_core::health::plain;
 
-/// Remote command for the btop action (`btop || htop || top`).
-pub const BTOP_COMMAND: &str = "btop || htop || top";
+/// Remote command for the btop action: btop, else htop, else top.
+///
+/// `ssh host cmd` runs a non-login shell that skips the profile setting the
+/// locale, and btop exits without UTF-8 ("No UTF-8 locale detected!"), so
+/// it gets `C.UTF-8`. `env` keeps this valid in bash, zsh and fish.
+pub const BTOP_COMMAND: &str = "env LC_ALL=C.UTF-8 btop || htop || top";
 
 /// `display notification <body> with title <title>`.
 const NOTIFY_SCRIPT: &[&str] = &[
@@ -69,6 +73,34 @@ pub fn open_in_editor(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ssh host 'cmd'` runs in a non-login shell, which skips the profile
+    /// that sets the locale, and btop refuses to start without UTF-8
+    /// ("No UTF-8 locale detected!"). Fakes stand in for the real tools.
+    #[test]
+    fn btop_starts_without_a_remote_locale() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("thm-btop-locale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fake("btop", r#"case "$LC_ALL$LC_CTYPE$LANG" in *UTF-8*|*utf8*) echo btop-ran ;; *) echo 'No UTF-8 locale detected!' >&2; exit 1 ;; esac"#);
+        fake("htop", "echo htop-ran");
+        fake("top", "echo top-ran");
+
+        let out = Command::new("/bin/sh")
+            .args(["-c", BTOP_COMMAND])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .output()
+            .expect("run sh");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "btop-ran", "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    }
 
     #[test]
     fn notification_text_is_sanitized_argv() {
