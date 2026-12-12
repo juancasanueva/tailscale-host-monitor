@@ -6952,7 +6952,7 @@ dependencies = [
 
 [[package]]
 name = "thm-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ghostty-vt",
  "gpui-kit",
@@ -6962,7 +6962,7 @@ dependencies = [
 
 [[package]]
 name = "thm-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "serde",
