@@ -33,13 +33,72 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## gpui-kit
+## GPUI (Zed)
 
-The user interface is built with [gpui-kit](https://github.com/longbridge/gpui-kit)
-(<https://gpui-kit.com>) and its GPUI engine (originally from
-[Zed](https://github.com/zed-industries/zed)). These are licensed under the
-[Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) and are linked
-into the `thm-app` binary from crates.io without modification.
+The user interface (`thm-app` and the `thm-ui` widget crate) is built on
+[GPUI](https://github.com/zed-industries/zed) 0.2.2 from crates.io by Zed Industries,
+licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+and linked into the `thm-app` binary without modification.
+
+The text input in `crates/thm-ui/src/input/` (the editing actions, the
+`EntityInputHandler` IME handler and the text element that shapes and paints the line,
+selection and caret) is adapted from GPUI 0.2.2 `examples/input.rs`, Copyright Zed
+Industries, Inc., licensed under the Apache License, Version 2.0. It was changed to
+move the editing logic into a tested `TextEdit` type, add word movement, a clear button,
+prefix/suffix slots, horizontal scrolling, change events, and the app's theme. The
+modified files carry a notice saying so.
+
+## Lucide icons
+
+The SVG icons in `crates/thm-ui/assets/icons` are [Lucide](https://lucide.dev) icons,
+copied unmodified and embedded into the `thm-app` binary. They are licensed under the ISC
+License:
+
+```text
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+Of these, `arrow-right`, `chevron-down`, `chevron-up`, `info`, `search` and `x` are
+derived from the [Feather](https://feathericons.com) project and are also covered by
+its license:
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## gpui-cn terminal
 
@@ -49,7 +108,7 @@ row/cell walk, and the input-method handler) are adapted from the terminal in
 [gpui-cn](https://github.com/prabirshrestha/gpui-cn) 0.9.0, licensed under the
 [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 gpui-cn notes that this code is derived from Herdr (Apache-2.0). The adapted files carry
-a notice saying so; they were rewritten for gpui-kit 0.13 and reduced to what this app
+a notice saying so; they were rewritten for this app's GPUI version and reduced to what it
 needs.
 
 ## libghostty-vt (Ghostty)

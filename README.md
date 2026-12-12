@@ -5,7 +5,7 @@ It is a normal app with a window and a Dock icon, not a menu-bar panel.
 It finds machines through your local Tailscale client and reads live health data from Linux
 hosts over one read-only SSH command. Nothing is installed on the hosts.
 
-Built in Rust with [gpui-kit](https://gpui-kit.com).
+Built in Rust with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the UI framework from the Zed editor.
 
 ![Tailscale Host Monitor: Host view with an embedded SSH terminal tab (privacy mode on)](docs/screenshot.png)
 
@@ -250,7 +250,8 @@ cargo run -p thm-core --bin thm-probe -- status --host web-1 --compact
 | Crate | Role |
 |---|---|
 | `crates/thm-core` | Plain Rust with no UI and full test coverage. Covers Tailscale discovery and parsing, the remote script, the SSH command runner (timeouts, process-group kill, output caps), output parsers, health rules and summaries, CPU and network rates, sparkline history, config, mutes, and the snapshot cache. |
-| `crates/thm-app` | The gpui-kit window app: shell (sidebar, toolbar, views), app state, refresh scheduler, keyboard shortcuts, privacy mode, the embedded terminal pane (libghostty-vt), and macOS notifications. |
+| `crates/thm-ui` | Widgets built by hand on GPUI 0.2.2: theme, Lucide icons, buttons, tooltips, switch, progress, skeleton, tabs, scroll area, toasts, splitter, and a text input. |
+| `crates/thm-app` | The GPUI window app: shell (sidebar, toolbar, views), app state, refresh scheduler, keyboard shortcuts, privacy mode, the embedded terminal pane (libghostty-vt), and macOS notifications. |
 
 Packaging lives in `packaging/` (the Info.plist template and the app icon) and `scripts/`
 (`bundle.sh`, `make-icon.sh`).
@@ -261,7 +262,7 @@ Packaging lives in `packaging/` (the Info.plist template and the app icon) and `
   **nixfred** (Fred Nix and contributors), MIT License. The SSH collector that needs no
   agent is based on the core by **Ryu**. The UI, health rules, and mute rules follow that
   project.
-- UI built with [gpui-kit](https://github.com/longbridge/gpui-kit) (Apache-2.0).
+- UI built with [GPUI](https://github.com/zed-industries/zed) 0.2.2 by Zed Industries (Apache-2.0) and [Lucide](https://lucide.dev) icons (ISC).
 - See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 This project is not affiliated with or endorsed by Tailscale Inc. "Tailscale" is a trademark

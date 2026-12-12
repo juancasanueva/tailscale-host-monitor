@@ -1,3 +1,7 @@
+> **Obsolete** (official-gpui T2): the app no longer uses gpui-kit. It runs on Zed's
+> official `gpui` 0.2.2 from crates.io with the hand-built widgets in `crates/thm-ui`
+> (see `odd/tasks/official-gpui.md`). Kept only as a record of the old API.
+
 # gpui-kit 0.13 API cheat sheet (explorer, 2026-12-11; GH main == 0.13.0, pins gpui-pre =0.3.16)
 
 Source: ~/.cargo/registry/src/index.crates.io-*/gpui-kit-0.13.0 ; GitHub longbridge/gpui-kit (crates/component/src, examples/system_monitor).
