@@ -37,8 +37,8 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | T3e | S3b S3f S3i | worker | done (verifier: S3b, S3f, S3i met) | f93524c, 325985a |
 | T4 | S3f S3b | worker | done | 2065a37 |
 | T5 | S4 S3e S3i S6 | worker | done | d2ae0dc |
-| T5b | S3b S3f S3i | worker | done (verifier pending) | b511a62 |
-| T5c | S3i | pending | pending | |
+| T5b | S3b S3f S3i | worker | done (verifier: S3b, S3f, S3i met) | b511a62 |
+| T5c | S3i S3b | worker | in progress | |
 | T6 | S6 S3e S5 | worker | done | d8b7add |
 | T7 | S6 S3e S3f | worker | done | b45c797 |
 | T8 | S6 S3e | worker | done | 500fb71 |
@@ -87,3 +87,4 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L21** (evidence): verifier on be6db8a: S3b, S3f, S3i met — remote_command round-trips byte-exactly under zsh/dash/bash/ksh/sh; 24/24 login×inner-shell runs reach @@END@@; 211 tests; stress clean; legacy health fns identical to 6c82ba0. Pre-existing: csh/tcsh login shells unsupported; fish untested. Added its zsh round-trip regression test. T3e worktree and branch removed (content kept in f93524c).
 - **L22** (evidence): verifier on app scheduler at 696e531 could not execute (scratch clone + job deleted); static read: Transition wiring correct; W1 config saves can land out of order; S: removed host still fetched once during sweep; orphan ssh on quit (no ServerAliveInterval); hosts wait 5 min if first tailnet scan failed. Parent ran the checks in the warm tree: cargo test --workspace all green (thm-core 212, thm-app 54), runner ×3 green, clippy --workspace --all-targets clean. Fixes → T5b.
 - **L23** (evidence): T5b committed b511a62: serialized config saves (SaveState), can_fetch requires monitored, prune/Sweep::remove/dedupe, sweep re-run after tailnet recovery, process-group registry + kill_all_in_flight on quit, ssh ServerAlive 5×2. cargo test --workspace 278 passed, clippy clean; live smoke: fds flat at 40, ≤1 ssh at a time. Native review lineage review-8181f0f9b9c0417b approved and acknowledged; 7 advisories (save loop stuck busy on early return, Sweep::remove of in-flight target, register-after-spawn window, keepalive overrides ssh_config, can_fetch for non-monitored refresh, sweep reset after prune) → T5c with verifier findings.
+- **L24** (evidence): verifier on b511a62 executed in main tree: 278 tests, runner ×3, clippy clean; live quit proof with a hanging fake ssh: Cmd-Q and window close both killed it within 2 s. Unverified: Dock quit via on_app_quit. Suggestions only. T5c launched (review advisories + verifier tests); R3-can-fetch-requires-monitored dismissed: every can_fetch caller is on monitored targets.
