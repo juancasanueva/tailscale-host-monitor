@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui_kit::*;
+use gpui::*;
 use thm_core::config::{AppConfig, CACHE_WRITE_DEBOUNCE};
 use thm_core::{ServerSnapshot, TailnetSnapshot};
 

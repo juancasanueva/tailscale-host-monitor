@@ -2,10 +2,8 @@
 //! main area while at least one session exists. [`Tabs`] is the pure tab
 //! bookkeeping; [`TerminalPane`] owns the sessions for `AppView`.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{IconName, Sizable as _};
-use gpui_kit::*;
+use thm_ui::{Button, IconName, Tab, TabBar};
+use gpui::*;
 
 use crate::app_view::AppView;
 use crate::state::AppState;
@@ -200,20 +198,21 @@ impl TerminalPane {
 
 }
 
-/// Focus a session now, and again right after the next frame is drawn.
+/// Focus a session now, and again when the next frame starts.
 ///
 /// The session's element joins the dispatch tree only in that frame (a key
 /// event before it resolves against the shell), and the second request wins
-/// over anything else that moves focus during the same input event.
-/// `on_next_frame` also wakes the frame source itself (gpui-pre
-/// `window.rs:3302-3307`), so the frame is not left waiting for other input.
+/// over anything else that moves focus during the same input event. In gpui
+/// 0.2.2 `window.focus` marks the window dirty and the display link keeps
+/// running while the window is visible, so the `on_next_frame` callback runs
+/// on the next vsync without any extra wake-up.
 fn focus_session(view: &Entity<TerminalSession>, window: &mut Window, cx: &mut App) {
     let handle = view.focus_handle(cx);
-    window.focus(&handle, cx);
+    window.focus(&handle);
     let handle = handle.downgrade();
-    window.on_next_frame(move |window, cx| {
+    window.on_next_frame(move |window, _| {
         if let Some(handle) = handle.upgrade() {
-            window.focus(&handle, cx);
+            window.focus(&handle);
         }
     });
 }
@@ -229,7 +228,6 @@ pub fn render(pane: &TerminalPane, state: &AppState, cx: &mut Context<AppView>) 
                 .icon(IconName::Close)
                 .xsmall()
                 .ghost()
-                .tab_stop(false)
                 .tooltip("Close (kills the session)")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     // Close without also selecting the tab.

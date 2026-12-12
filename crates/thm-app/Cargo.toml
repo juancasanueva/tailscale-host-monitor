@@ -1,6 +1,6 @@
 [package]
 name = "thm-app"
-description = "Tailscale Host Monitor: native macOS window app built with gpui-kit."
+description = "Tailscale Host Monitor: native macOS window app built with GPUI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,10 +13,13 @@ path = "src/main.rs"
 
 [dependencies]
 thm-core = { path = "../thm-core" }
-# Default features: gpui-pre engine, styled components, bundled icon assets.
-# gpui-kit already enables gpui's `runtime_shaders` on desktop, so no Metal
-# toolchain is required to build.
-gpui-kit = "0.13"
+# Zed's official GPUI (same release and features as thm-ui); `runtime_shaders`
+# compiles the Metal shaders at runtime, so no Metal toolchain is needed.
+gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+thm-ui = { path = "../thm-ui" }
+# Stroke caps for the gauge arcs (gpui's `PathBuilder` takes lyon's
+# `StrokeOptions`; same 1.x release gpui uses).
+lyon = "1"
 # Embedded terminal: libghostty-vt (official prebuilt, statically linked) for
 # terminal emulation, portable-pty for the local `ssh -t` pseudo-terminal.
 ghostty-vt = "0.9"

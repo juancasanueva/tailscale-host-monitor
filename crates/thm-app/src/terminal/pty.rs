@@ -404,7 +404,7 @@ mod tests {
         inbox.push(b"bye");
         inbox.close_reader();
         inbox.set_exit(Exit { code: Some(0), signal: None });
-        let out = gpui_kit::block_on(inbox.next(64));
+        let Poll::Ready(out) = poll_now(&inbox, 64) else { panic!("the exit is already set") };
         assert_eq!((out.bytes.as_slice(), out.exit.is_some()), (&b"bye"[..], true));
     }
 

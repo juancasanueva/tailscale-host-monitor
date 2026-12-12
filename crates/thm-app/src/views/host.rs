@@ -12,13 +12,9 @@ mod widgets;
 
 use std::time::SystemTime;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::progress::Progress;
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use thm_ui::{Button, Icon, IconName, Progress, ScrollableElement as _, Tooltip, truncated};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use thm_core::config::MuteSet;
 use thm_core::health::{self, HostContext, Issue, Level};
 use thm_core::model::ContainerRuntime;
@@ -28,7 +24,7 @@ use thm_core::{HostMetrics, ServerSnapshot, TailnetConnectionType, TailnetDevice
 use crate::app_view::AppView;
 use crate::format;
 use crate::state::{AppState, View};
-use crate::theme::{self, ChipKind, ControlSize as _, h_row};
+use crate::theme::{self, ChipKind, ControlSize as _, LayoutExt as _, h_row};
 use crate::views::panel;
 
 use model::Mode;
@@ -201,8 +197,8 @@ impl HostView {
                     .flex_row()
                     .items_start()
                     .gap(px(12.))
-                    .child(storage.flex_grow(5.).flex_basis(relative(0.)))
-                    .child(workloads.flex_grow(7.).flex_basis(relative(0.))),
+                    .child(storage.flex_grow_by(5.).flex_basis(relative(0.)))
+                    .child(workloads.flex_grow_by(7.).flex_basis(relative(0.))),
             )
         } else {
             col.child(storage).child(workloads)
@@ -510,7 +506,7 @@ fn note(level: Level, strong: &str, text: String) -> Div {
         .text_color(theme::TX2)
         .child(theme::glyph(level, 12.))
         .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme::TX).child(strong.to_owned()))
-        .child(div().flex_1().min_w_0().truncate().child(text))
+        .child(div().flex_1().min_w_0().overflow_hidden().child(truncated(text)))
 }
 
 // ---- alerts ----
@@ -633,9 +629,9 @@ fn alert_row(c: &Cockpit, n: usize, issue: &Issue, muted: bool, cx: &mut Context
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .overflow_hidden()
                 .text_color(if muted { theme::TX3 } else { theme::TX })
-                .child(issue.label.clone()),
+                .child(truncated(issue.label.clone())),
         )
         .child(thr(model::threshold_hint(&issue.id)))
         .when(muted, |el| el.child(theme::chip("Muted", ChipKind::Muted)))
@@ -649,7 +645,7 @@ fn facts(c: &Cockpit) -> Div {
         div()
             .flex()
             .flex_col()
-            .flex_grow(grow)
+            .flex_grow_by(grow)
             .flex_basis(relative(0.))
             .min_w_0()
             .px(px(14.))
@@ -917,7 +913,7 @@ fn failed_units(c: &Cockpit, info: &HostMetrics) -> Option<Stateful<Div>> {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{n} failed systemd unit{}", if n == 1 { "" } else { "s" })),
             )
-            .child(div().flex_1().min_w_0().truncate().font_family(MONO).text_color(theme::TX2).child(names.join(", ")))
+            .child(div().flex_1().min_w_0().overflow_hidden().font_family(MONO).text_color(theme::TX2).child(truncated(names.join(", "))))
             .when(c.muted(health::ID_SYSTEMD_FAILED), |el| el.child(theme::chip("Muted", ChipKind::Muted)))
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
     )
@@ -985,11 +981,11 @@ fn storage(c: &Cockpit, info: &HostMetrics, cx: &mut Context<AppView>) -> Div {
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .truncate()
+                                        .overflow_hidden()
                                         .font_family(MONO)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if muted { theme::TX3 } else { theme::TX })
-                                        .child(model::mask_mount(c.privacy, i, &disk.mount)),
+                                        .child(truncated(model::mask_mount(c.privacy, i, &disk.mount))),
                                 )
                                 .children(more)
                                 .child(div().flex_none().text_size(px(11.)).text_color(theme::TX3).child(fstype))
@@ -1086,15 +1082,15 @@ fn workload_row(
                 .min_w_0()
                 .child(
                     div()
-                        .truncate()
+                        .overflow_hidden()
                         .line_height(px(16.))
                         .font_family(MONO)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if muted { theme::TX3 } else { theme::TX })
-                        .child(name),
+                        .child(truncated(name)),
                 )
                 .child(
-                    div().truncate().line_height(px(14.)).text_size(px(11.)).text_color(theme::TX3).child(detail),
+                    div().overflow_hidden().line_height(px(14.)).text_size(px(11.)).text_color(theme::TX3).child(truncated(detail)),
                 )
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
         )

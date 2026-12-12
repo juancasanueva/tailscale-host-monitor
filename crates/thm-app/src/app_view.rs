@@ -2,12 +2,9 @@
 //! renders the shell (sidebar, toolbar, main pane) and exposes the command
 //! API the views call from their listeners.
 
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::{ResizableState, resizable_panel, v_resizable};
-use gpui_kit::*;
+use gpui::*;
 use thm_core::config::AppConfig;
+use thm_ui::{ScrollableElement as _, SplitState, Toasts, v_split};
 
 use crate::keys::{self, Command};
 use crate::scheduler::{is_due, SaveState};
@@ -26,9 +23,12 @@ pub struct AppView {
     pub(crate) terminals: TerminalPane,
     /// Content / terminal split; kept while the pane is hidden so the
     /// divider position survives closing the last tab.
-    split: Entity<ResizableState>,
-    /// A press on a drag region armed a window move (see [`AppView::drag_region`]).
-    drag_armed: bool,
+    split: Entity<SplitState>,
+    /// In-app toasts (artboard `announce`), drawn over the top-right corner.
+    toasts: Entity<Toasts>,
+    /// The last left press on a title strip hit no control (see
+    /// [`AppView::drag_region`]).
+    strip_press: bool,
     pub(crate) config_save: SaveState,
     pub(crate) fetch_task: Option<Task<()>>,
     pub(crate) tailnet_task: Option<Task<()>>,
@@ -40,14 +40,15 @@ pub struct AppView {
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle, cx);
+        window.focus(&focus_handle);
         let mut view = Self {
             focus_handle,
             state: AppState::load(),
             views: Views::new(window, cx),
             terminals: TerminalPane::default(),
-            split: cx.new(|_| ResizableState::default()),
-            drag_armed: false,
+            split: cx.new(|_| SplitState::new(px(TERMINAL_PANE_H)).min_sizes(px(MIN_PANEL_H), px(MIN_PANEL_H))),
+            toasts: cx.new(|_| Toasts::new()),
+            strip_press: false,
             config_save: SaveState::default(),
             fetch_task: None,
             tailnet_task: None,
@@ -173,11 +174,9 @@ impl AppView {
         if self.terminals.close(ix, window, cx) == FocusAfterClose::Shell {
             self.focus_shell(window, cx);
         }
-        // `notify` wakes the frame source only when the window was clean
-        // (gpui-pre window.rs:185-188); `on_next_frame` always wakes it
-        // (window.rs:3302-3307), so the strip and pane repaint right away.
-        let this = cx.entity_id();
-        window.on_next_frame(move |_, cx| cx.notify(this));
+        // gpui 0.2.2 keeps the display link running while the window is
+        // visible, so a notify repaints the strip and pane on the next vsync.
+        cx.notify();
     }
 
     /// Toggle privacy mode (persisted as `privacyMode`).
@@ -260,9 +259,13 @@ impl AppView {
         self.update_config(cx, |c| c.mutes.toggle(&target, &id))
     }
 
-    /// Show a short in-app toast (artboard `announce`).
-    pub fn announce(&self, message: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
-        window.push_notification(Notification::info(message.into()).autohide(true), cx);
+    /// Show a short in-app toast (artboard `announce`); it hides itself
+    /// after a few seconds.
+    pub fn announce(&self, message: impl Into<SharedString>, _window: &mut Window, cx: &mut Context<Self>) {
+        let message = message.into();
+        self.toasts.update(cx, |toasts, cx| {
+            toasts.push(message, cx);
+        });
     }
 
     /// Execute a keyboard command.
@@ -311,34 +314,30 @@ impl AppView {
 
     /// Give keyboard focus back to the shell (after leaving a text input),
     /// so single-key shortcuts work again.
-    pub fn focus_shell(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus_handle, cx);
+    pub fn focus_shell(&self, window: &mut Window, _cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle);
     }
 
     // ---- window chrome ----
 
-    /// Make `el` a window drag region (transparent title bar): a press that
-    /// no control claimed moves the window; a double click zooms/minimizes
-    /// per the system setting.
+    /// Make `el` part of the title strip (transparent title bar).
+    ///
+    /// gpui 0.2.2 has no app-driven window move on macOS
+    /// (`start_window_move` is a no-op there), so AppKit drags the window
+    /// natively from its titlebar strip, the top ~28 px of the sidebar header
+    /// and toolbar. A double click on the strip that no control claimed
+    /// zooms or minimizes per the system setting.
     pub(crate) fn drag_region(el: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         el.on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _: &MouseDownEvent, window, _| this.drag_armed = !window.default_prevented()),
+            // Buttons and switches claim their press (`prevent_default`).
+            cx.listener(|this, _: &MouseDownEvent, window, _| this.strip_press = !window.default_prevented()),
         )
-        .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| this.drag_armed = false))
-        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
-            if event.pressed_button != Some(MouseButton::Left) {
-                this.drag_armed = false;
-            } else if this.drag_armed {
-                this.drag_armed = false;
-                window.start_window_move();
-            }
-        }))
-        .on_click(|event, window, _| {
-            if event.click_count() >= 2 {
+        .on_click(cx.listener(|this, event: &ClickEvent, window, _| {
+            if this.strip_press && event.click_count() >= 2 {
                 window.titlebar_double_click();
             }
-        })
+        }))
     }
 }
 
@@ -372,7 +371,6 @@ impl Render for AppView {
         let content = div()
             .id("content")
             .size_full()
-            .overflow_y_scrollbar()
             // A click on the page takes focus back from a terminal, so the
             // single-key shortcuts work again (inputs focus themselves first).
             .on_mouse_down(
@@ -383,21 +381,12 @@ impl Render for AppView {
                     }
                 }),
             )
+            .overflow_y_scrollbar()
             .child(div().flex().flex_col().gap(px(12.)).pt(px(16.)).px(px(20.)).pb(px(20.)).child(content));
+        // Only a divider drag resizes the pane; a container change (or free
+        // space) goes to the content above.
         let body = match pane {
-            Some(pane) => v_resizable("main-split")
-                .with_state(&self.split)
-                .child(resizable_panel().size_range(px(MIN_PANEL_H)..Pixels::MAX).child(content))
-                .child(
-                    // Fixed: only a divider drag resizes the pane; a container
-                    // change (or free space) goes to the content above.
-                    resizable_panel()
-                        .size(px(TERMINAL_PANE_H))
-                        .size_range(px(MIN_PANEL_H)..Pixels::MAX)
-                        .fixed()
-                        .child(pane),
-                )
-                .into_any_element(),
+            Some(pane) => v_split("main-split", &self.split, content, pane).into_any_element(),
             None => content.into_any_element(),
         };
 
@@ -405,6 +394,7 @@ impl Render for AppView {
             .id("app-root")
             .key_context(keys::ROOT_CONTEXT)
             .track_focus(&self.focus_handle)
+            .relative()
             .size_full()
             .flex()
             .flex_row()
@@ -422,6 +412,8 @@ impl Render for AppView {
                     .child(toolbar)
                     .child(div().flex_1().min_h_0().child(body)),
             )
+            // Last, so toasts draw over everything.
+            .child(self.toasts.clone())
             .on_action(cx.listener(|this, _: &keys::CloseTerminalTab, window, cx| {
                 if let Some(ix) = this.terminals.selected_index() {
                     this.close_terminal_tab(ix, window, cx);

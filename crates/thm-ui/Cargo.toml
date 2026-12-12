@@ -1,0 +1,12 @@
+[package]
+name = "thm-ui"
+description = "Tailscale Host Monitor: hand-built widgets on Zed's official gpui crate."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+gpui = { version = "0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+unicode-segmentation = "1"

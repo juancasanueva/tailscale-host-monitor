@@ -3,10 +3,9 @@
 //! btop, rescan, open config) followed by the privacy toggle. The empty
 //! area is a window drag region.
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, IconName, Selectable as _, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use thm_ui::{Button, ButtonCustomVariant, IconName, truncated};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 
 use crate::app_view::AppView;
 use crate::state::{AppState, View};
@@ -17,7 +16,7 @@ fn title(text: String) -> Div {
 }
 
 fn subtitle(text: String) -> Div {
-    div().text_size(px(theme::TEXT_SMALL)).text_color(theme::TX3).truncate().child(text)
+    div().text_size(px(theme::TEXT_SMALL)).text_color(theme::TX3).overflow_hidden().child(truncated(text))
 }
 
 fn separator() -> Div {
@@ -200,8 +199,8 @@ pub fn render(view: &AppView, _window: &mut Window, cx: &mut Context<AppView>) -
                             .mr(px(6.))
                             .text_size(px(theme::TEXT_SMALL))
                             .text_color(theme::TX3)
-                            .truncate()
-                            .child(status),
+                            .overflow_hidden()
+                            .child(truncated(status)),
                     )
                 })
                 .children(actions)
