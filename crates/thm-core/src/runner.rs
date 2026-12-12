@@ -82,10 +82,17 @@ static IN_FLIGHT: Groups = Groups::new();
 /// (e.g. an `ssh` fetch when the app quits). Returns how many groups were
 /// signalled. The runs themselves then return as killed children. From then
 /// on the process is quitting: every later run fails with
-/// [`io::ErrorKind::Interrupted`] without starting a child, and a child that
+/// [`io::ErrorKind::Other`] ("the app is quitting", deliberately not a
+/// retryable kind) without starting a child, and a child that
 /// was being spawned meanwhile is killed as soon as it registers.
 pub fn kill_all_in_flight() -> usize {
     IN_FLIGHT.kill_all()
+}
+
+/// True once [`kill_all_in_flight`] ran: the process is quitting, so results
+/// that arrive now (refused or killed runs) must not be reported as outages.
+pub fn is_quitting() -> bool {
+    IN_FLIGHT.closed()
 }
 
 /// Registry of the process groups of unreaped children (each group id is the
@@ -153,7 +160,7 @@ impl Groups {
 
 /// Why a run was refused or cut short: [`kill_all_in_flight`] already ran.
 fn quitting() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "the app is quitting")
+    io::Error::other("the app is quitting")
 }
 
 /// Children that were still unreaped after their kill grace (stuck in an
@@ -1112,6 +1119,12 @@ mod tests {
         assert!(result.is_err(), "a run started after kill_all: {result:?}");
         assert!(!spawned, "a child was spawned after kill_all");
         assert_eq!(GROUPS.len(), 0);
+        // A program that cannot exist proves the refusal happens before any
+        // spawn attempt: a spawn would fail with NotFound instead.
+        let missing = run_bounded_in(Path::new("/nonexistent/thm-never"), &[], &limits, group_membership, &GROUPS);
+        let error = missing.expect_err("refused after kill_all");
+        assert_eq!(error.kind(), io::ErrorKind::Other, "not retryable: {error}");
+        assert_eq!(error.to_string(), "the app is quitting");
     }
 
     #[test]

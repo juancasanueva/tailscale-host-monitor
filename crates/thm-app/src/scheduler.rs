@@ -219,6 +219,11 @@ impl AppView {
     /// Store a fetched snapshot: notify on transitions, extend history,
     /// keep the previous snapshot for rates, advance the sweep, persist.
     fn apply_snapshot(&mut self, host: String, snapshot: ServerSnapshot, cx: &mut Context<Self>) {
+        // A fetch refused or killed by quitting is not an outage: never store
+        // it or notify about it.
+        if thm_core::runner::is_quitting() {
+            return;
+        }
         let monitored = self.state.is_monitored(&host);
         let note = self.state.store_snapshot(host.clone(), snapshot, Instant::now());
         if !monitored {
