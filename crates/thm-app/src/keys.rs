@@ -277,6 +277,11 @@ mod tests {
         for key in ["tab", "shift-tab", "escape", "left", "ctrl-c"] {
             assert!(resolve(key, &nested).is_empty(), "{key} must reach the terminal");
         }
+        let ctrl_chords = ('a'..='z').map(|c| format!("ctrl-{c}")).chain(["ctrl-[", "ctrl-]", "ctrl-\\"].map(String::from));
+        for chord in ctrl_chords {
+            let key: &'static str = Box::leak(chord.into_boxed_str());
+            assert!(resolve(key, &nested).is_empty(), "{key} must reach the terminal");
+        }
         assert_eq!(resolve("cmd-r", &nested), ["thm::RefreshSelected"]);
         assert_eq!(resolve("cmd-w", &nested), ["thm::CloseTerminalTab"]);
     }

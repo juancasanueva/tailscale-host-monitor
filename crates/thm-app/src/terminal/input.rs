@@ -50,19 +50,22 @@ pub fn route(keystroke: &Keystroke) -> Route {
     if !m.control {
         return Route::Text;
     }
-    // A Ctrl chord: name the key after the character the layout types
-    // when the reported key name disagrees with it.
-    let name = keystroke.key.as_str();
-    let ch = single_char(typed)
-        .filter(|c| !c.is_control() && key_code(&c.to_lowercase().to_string()) != Key::Unidentified)
-        .map(|c| c.to_ascii_lowercase())
-        .or_else(|| single_char(Some(name)));
-    let key = match ch {
-        Some(c) => key_code(&c.to_string()),
-        None => key_code(name),
-    };
+    let ch = ctrl_char(typed, &keystroke.key);
+    let key = ch.map_or_else(|| key_code(&keystroke.key), |c| key_code(&c.to_string()));
     let text = ch.filter(|c| !c.is_control()).map(String::from);
     Route::Encode(KeyInput { key, text, unshifted: ch, mods })
+}
+
+/// The character a Ctrl chord is named after.
+///
+/// gpui-pre-macos never reports `key_char` while Control is held
+/// (`events.rs:464`) and names the key after the layout's character for the
+/// hardware keycode (`events.rs:440`), so on macOS this is the key name. A
+/// typed character the key table knows wins when a platform does report
+/// one. Ctrl chords ignore case, so the result is lowercased once.
+fn ctrl_char(typed: Option<&str>, name: &str) -> Option<char> {
+    let known = |c: &char| !c.is_control() && key_code(&c.to_string()) != Key::Unidentified;
+    single_char(typed).filter(known).or_else(|| single_char(Some(name))).map(|c| c.to_ascii_lowercase())
 }
 
 fn single_char(text: Option<&str>) -> Option<char> {
@@ -244,6 +247,44 @@ mod tests {
         assert_eq!(encoded(route(&ks("", "a", Some("\t")))), (Key::Tab, Mods::empty()));
         assert_eq!(encoded(route(&ks("", "a", Some("\u{1b}")))), (Key::Escape, Mods::empty()));
         assert_eq!(encoded(route(&ks("", "a", Some("\u{7f}")))), (Key::Backspace, Mods::empty()));
+    }
+
+    /// A Ctrl chord as gpui-pre-macos 0.3.16 `parse_keystroke` reports it:
+    /// `key` is the layout character for the keycode (events.rs:440, 487),
+    /// `key_char` is `None` while Control is held (events.rs:464), and Shift
+    /// stays set with a lowercase key (events.rs:476).
+    fn mac_ctrl(layout_char: &str, shift: bool) -> Keystroke {
+        ks(if shift { "ctrl-shift" } else { "ctrl" }, layout_char, None)
+    }
+
+    fn ctrl_route(keystroke: &Keystroke) -> (Key, Option<char>, Mods) {
+        match route(keystroke) {
+            Route::Encode(input) => (input.key, input.unshifted, input.mods),
+            other => panic!("expected Encode, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mac_ctrl_chords_are_named_after_the_keycode() {
+        // Real hardware keycode 32 on a US layout: Ctrl-U.
+        assert_eq!(ctrl_route(&mac_ctrl("u", false)), (Key::U, Some('u'), Mods::CTRL));
+        assert_eq!(ctrl_route(&mac_ctrl("u", true)), (Key::U, Some('u'), Mods::CTRL | Mods::SHIFT));
+        assert_eq!(ctrl_route(&mac_ctrl("[", false)), (Key::BracketLeft, Some('['), Mods::CTRL));
+        // A synthetic event with keycode 0 (the gentle-screen tool, L9) is
+        // reported as "a": the intended letter never reaches the app, so it
+        // can only be encoded as Ctrl-A.
+        assert_eq!(ctrl_route(&mac_ctrl("a", false)), (Key::A, Some('a'), Mods::CTRL));
+    }
+
+    #[test]
+    fn ctrl_char_lowercases_once_and_prefers_a_known_typed_character() {
+        assert_eq!(ctrl_char(None, "u"), Some('u'));
+        assert_eq!(ctrl_char(Some("L"), "a"), Some('l'));
+        assert_eq!(ctrl_char(None, "U"), Some('u'));
+        // Unknown or control characters fall back to the key name.
+        assert_eq!(ctrl_char(Some("é"), "e"), Some('e'));
+        assert_eq!(ctrl_char(Some("\u{15}"), "u"), Some('u'));
+        assert_eq!(ctrl_char(None, "space"), None);
     }
 
     #[test]

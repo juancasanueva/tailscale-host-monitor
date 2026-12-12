@@ -162,6 +162,13 @@ impl Emulator {
     /// Bytes the program receives for a key press, under the terminal's
     /// current modes (cursor-key application mode, Kitty flags, ...).
     pub fn encode_key(&mut self, input: &KeyInput, repeat: bool) -> Vec<u8> {
+        // libghostty's legacy encoder sends Ctrl-I, Ctrl-M and Ctrl-[ as CSI-u
+        // sequences (to tell them from Tab, Enter and Escape), which shells
+        // that never asked for the kitty protocol do not understand.
+        let legacy = self.terminal.kitty_keyboard_flags().is_ok_and(|flags| flags.is_empty());
+        if let Some(byte) = legacy_ctrl_byte(input).filter(|_| legacy) {
+            return vec![byte];
+        }
         let Ok(mut event) = key::Event::new() else {
             return Vec::new();
         };
@@ -213,6 +220,21 @@ impl Emulator {
         }
         snapshot.clean().map_err(fault)?;
         Ok(Screen { fg, bg, rows, cursor })
+    }
+}
+
+/// The C0 byte a plain Ctrl chord sends on a classic terminal: Ctrl-A..Z
+/// are 0x01..0x1A, Ctrl-[, Ctrl-\ and Ctrl-] are ESC, FS and GS.
+fn legacy_ctrl_byte(input: &KeyInput) -> Option<u8> {
+    if input.mods != key::Mods::CTRL {
+        return None;
+    }
+    match input.unshifted? {
+        c @ 'a'..='z' => Some(c as u8 - b'a' + 1),
+        '[' => Some(0x1b),
+        '\\' => Some(0x1c),
+        ']' => Some(0x1d),
+        _ => None,
     }
 }
 
@@ -336,6 +358,59 @@ mod tests {
         emu.encode_key(&input, false)
     }
 
+    /// The keystroke gpui-pre-macos 0.3.16 builds for Ctrl+`key`:
+    /// `key_char` stays `None` while Control is held (events.rs:464).
+    fn ctrl(key: &str) -> Keystroke {
+        Keystroke {
+            modifiers: gpui_kit::Modifiers { control: true, ..gpui_kit::Modifiers::default() },
+            key: key.into(),
+            key_char: None,
+        }
+    }
+
+    fn encode_keystroke(emu: &mut Emulator, keystroke: &Keystroke) -> Vec<u8> {
+        let Route::Encode(input) = route(keystroke) else {
+            panic!("{keystroke:?} is not an encoded key");
+        };
+        emu.encode_key(&input, false)
+    }
+
+    #[test]
+    fn every_ctrl_letter_sends_its_control_byte() {
+        let mut emu = emulator();
+        let mut expected: Vec<(String, u8)> = ('a'..='z').map(|c| (c.to_string(), c as u8 - b'a' + 1)).collect();
+        expected.extend([("[".to_owned(), 0x1b), ("\\".to_owned(), 0x1c), ("]".to_owned(), 0x1d)]);
+        let wrong: Vec<String> = expected
+            .iter()
+            .filter_map(|(key, byte)| {
+                let bytes = encode_keystroke(&mut emu, &ctrl(key));
+                (bytes != [*byte]).then(|| format!("ctrl-{key}: {:?}", String::from_utf8_lossy(&bytes)))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "wrong control bytes: {wrong:#?}");
+    }
+
+    #[test]
+    fn kitty_keyboard_mode_keeps_ctrl_chords_unambiguous() {
+        let mut emu = emulator();
+        // The program pushes kitty flags (disambiguate), as fish 4 does.
+        emu.write(b"\x1b[>1u");
+        assert_eq!(encode_keystroke(&mut emu, &ctrl("u")), b"\x1b[117;5u");
+        assert_eq!(encode_keystroke(&mut emu, &ctrl("i")), b"\x1b[105;5u");
+        // ... and pops them again.
+        emu.write(b"\x1b[<u");
+        assert_eq!(encode_keystroke(&mut emu, &ctrl("u")), [0x15]);
+        assert_eq!(encode_keystroke(&mut emu, &ctrl("i")), [0x09]);
+    }
+
+    #[test]
+    fn ctrl_chords_with_more_modifiers_stay_with_libghostty() {
+        let mut emu = emulator();
+        let mut ctrl_alt_u = ctrl("u");
+        ctrl_alt_u.modifiers.alt = true;
+        assert_eq!(encode_keystroke(&mut emu, &ctrl_alt_u), b"\x1b\x15");
+    }
+
     #[test]
     fn keys_encode_to_terminal_input() {
         let mut emu = emulator();
@@ -351,3 +426,4 @@ mod tests {
         assert_eq!(encode(&mut emu, "up"), b"\x1bOA");
     }
 }
+
