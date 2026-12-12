@@ -27,6 +27,17 @@ fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// mtime of config.json right after we wrote `config` to it, but only while
+/// the file still holds `config` (as a reload would read it). The stat comes
+/// first, so an external edit that landed between our rename and the stat
+/// reads back as different content and is not taken for our write: its mtime
+/// stays unknown and the next check reloads it.
+fn written_mtime(path: &Path, config: &AppConfig) -> Option<SystemTime> {
+    let modified = mtime(path)?;
+    let ours = AppConfig::from_value(config.clone().into());
+    (AppConfig::load(path) == ours).then_some(modified)
+}
+
 /// Config persistence bookkeeping (pure): at most one write in flight; an
 /// edit made while writing is written afterwards with the latest config;
 /// the mtime of the last write that landed is ours, so the external-edit
@@ -71,6 +82,16 @@ impl SaveState {
             self.writing = None;
         }
         self.writing
+    }
+
+    /// Where to write the version in flight: `path`, passed through. Without
+    /// one (no `HOME`) the write is given up and the in-flight marker is
+    /// cleared, so an abandoned write never blocks later saves or reloads.
+    pub fn target<P>(&mut self, path: Option<P>) -> Option<P> {
+        if path.is_none() {
+            self.writing = None;
+        }
+        path
     }
 
     pub fn busy(&self) -> bool {
@@ -229,7 +250,10 @@ impl AppView {
 
     /// Persist the config (atomic write on the background executor). Writes
     /// are serialized: while one is in flight, further edits are written by
-    /// the same task once it lands, always with the latest config.
+    /// the same task once it lands, always with the latest config. Every
+    /// exit clears the in-flight marker ([`SaveState::target`] when there is
+    /// no path, [`SaveState::finished`] after a write); the task only stops
+    /// without doing so once the view itself has been released.
     pub(crate) fn save_config(&mut self, cx: &mut Context<Self>) {
         if self.state.config_path.is_none() {
             return;
@@ -238,12 +262,14 @@ impl AppView {
         self.config_task = Some(cx.spawn(async move |this, cx| {
             let mut version = first;
             loop {
-                let Ok(Some((path, config))) =
-                    this.update(cx, |view, _| view.state.config_path.clone().map(|p| (p, view.state.config.clone())))
-                else {
+                let Ok(Some((path, config))) = this.update(cx, |view, _| {
+                    let path = view.config_save.target(view.state.config_path.clone());
+                    path.map(|p| (p, view.state.config.clone()))
+                }) else {
                     return;
                 };
-                let result = cx.background_spawn(async move { config.save(&path).map(|()| mtime(&path)) }).await;
+                let result =
+                    cx.background_spawn(async move { config.save(&path).map(|()| written_mtime(&path, &config)) }).await;
                 let next = this.update(cx, |view, cx| {
                     let written = match result {
                         Ok(modified) => {
@@ -282,11 +308,80 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_due, SaveState};
+    use super::{is_due, mtime, written_mtime, SaveState};
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use thm_core::config::AppConfig;
 
     fn at(secs: u64) -> Option<SystemTime> {
         Some(UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    /// A private scratch directory, removed when dropped.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!("thm-app-{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir(&dir).expect("scratch dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_failed_write_with_pending_edits_writes_again_and_keeps_the_old_mtime() {
+        let mut saves = SaveState::new(at(1));
+        assert_eq!(saves.request(), Some(1));
+        assert_eq!(saves.request(), None);
+        assert_eq!(saves.finished(1, None), Some(2), "pending edit is written after a failed write");
+        assert!(!saves.reload_due(at(5)), "no reload while the retry is in flight");
+        assert_eq!(saves.finished(2, at(3)), None);
+        assert!(!saves.reload_due(at(3)));
+        assert!(saves.reload_due(at(5)));
+    }
+
+    #[test]
+    fn a_write_that_cannot_start_clears_the_in_flight_marker() {
+        let mut saves = SaveState::new(at(1));
+        assert_eq!(saves.request(), Some(1));
+        assert_eq!(saves.request(), None, "an edit made while the write is in flight");
+        assert_eq!(saves.target(None::<PathBuf>), None, "no config path to write to");
+        assert!(!saves.busy(), "the abandoned write stayed in flight and blocked every later save");
+        assert!(saves.reload_due(at(2)), "the abandoned write blocked external-edit reloads");
+        assert_eq!(saves.request(), Some(3), "the next edit starts a write again");
+        assert_eq!(saves.target(Some("config.json")), Some("config.json"));
+        assert!(saves.busy(), "a write that has a path stays in flight until it finishes");
+    }
+
+    #[test]
+    fn an_external_edit_landing_before_our_stat_is_not_taken_for_our_write() {
+        let scratch = Scratch::new("save");
+        let path = scratch.path().join("config.json");
+        let ours = AppConfig { monitored_hosts: vec!["alpha".into()], ..AppConfig::default() };
+        ours.save(&path).expect("save");
+        assert!(mtime(&path).is_some());
+        assert_eq!(written_mtime(&path, &ours), mtime(&path), "our own write is ours");
+
+        let external = AppConfig { monitored_hosts: vec!["alpha".into(), "beta".into()], ..ours.clone() };
+        external.save(&path).expect("external edit");
+        assert_eq!(written_mtime(&path, &ours), None, "an external edit was recorded as our write and never reloaded");
+
+        // A config the reload would normalize (no active host) is still ours.
+        let unnormalized = AppConfig { active_host: String::new(), ..ours.clone() };
+        unnormalized.save(&path).expect("save");
+        assert_eq!(AppConfig::load(&path).active_host, "alpha", "the reload normalizes the active host");
+        assert_eq!(written_mtime(&path, &unnormalized), mtime(&path));
     }
 
     #[test]

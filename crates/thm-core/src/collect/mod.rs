@@ -72,10 +72,13 @@ fn sh_single_quote(text: &str) -> String {
 }
 
 /// `ssh` argv for a host. `--` terminates options so a discovered or
-/// configured host can never be parsed as an ssh option. Keepalives
-/// (`ServerAliveInterval=5`, `ServerAliveCountMax=2`) make an `ssh` whose
-/// peer went silent exit on its own within about 10 s, even if it outlives
-/// the app that started it.
+/// configured host can never be parsed as an ssh option.
+///
+/// Keepalives (`ServerAliveInterval=10`, `ServerAliveCountMax=3`) make an
+/// `ssh` whose peer went silent exit on its own within about 30 s. A live
+/// run is already bounded by [`SSH_TIMEOUT`]; the keepalive only matters
+/// for an `ssh` orphaned by the app (e.g. a crash). Command-line `-o` wins
+/// over `~/.ssh/config`, so these two cannot be overridden there.
 pub fn ssh_command_for_host(ssh_host: &str) -> Vec<String> {
     [
         "ssh",
@@ -84,9 +87,9 @@ pub fn ssh_command_for_host(ssh_host: &str) -> Vec<String> {
         "-o",
         "ConnectTimeout=8",
         "-o",
-        "ServerAliveInterval=5",
+        "ServerAliveInterval=10",
         "-o",
-        "ServerAliveCountMax=2",
+        "ServerAliveCountMax=3",
         "--",
         ssh_host,
     ]

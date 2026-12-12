@@ -164,9 +164,9 @@ fn terminates_ssh_options_before_the_host_supplied_by_discovery_or_settings() {
             "-o",
             "ConnectTimeout=8",
             "-o",
-            "ServerAliveInterval=5",
+            "ServerAliveInterval=10",
             "-o",
-            "ServerAliveCountMax=2",
+            "ServerAliveCountMax=3",
             "--",
             "-oProxyCommand=touch /tmp/should-not-run"
         ]

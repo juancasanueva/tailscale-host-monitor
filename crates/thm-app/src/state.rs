@@ -179,9 +179,10 @@ impl AppState {
 
     /// Store a `tailscale status --json` result and drop queued hosts that
     /// are no longer fetchable. When a failed or empty scan is followed by a
-    /// clean one and the startup sweep ran with no targets (Tailscale was
+    /// clean one and the startup sweep began with no targets (Tailscale was
     /// down at launch), the sweep is reset so the next tick runs it again
-    /// instead of waiting for the all-hosts cadence.
+    /// instead of waiting for the all-hosts cadence. A sweep whose targets
+    /// were all pruned later already ran and is left alone.
     pub fn apply_tailnet(&mut self, snapshot: TailnetSnapshot) {
         let was_unusable = !self.tailnet_error.is_empty() || self.devices().is_empty();
         self.tailnet_error = snapshot.error.clone();
@@ -190,7 +191,7 @@ impl AppState {
         self.initial_scan_complete = true;
         self.tailnet_scanned_at = Some(SystemTime::now());
         let clean = self.tailnet_error.is_empty() && !self.devices().is_empty();
-        if was_unusable && clean && self.sweep.started && self.sweep.targets.is_empty() {
+        if was_unusable && clean && self.sweep.started && self.sweep.began_empty {
             self.sweep = Sweep::default();
         }
         let fetchable = self.fetchable_hosts();
@@ -609,9 +610,9 @@ mod tests {
         s.sweep.begin(s.fetchable_hosts());
         assert!(s.sweep.done, "no eligible targets while the tailnet is down");
         s.apply_tailnet(tailnet(Vec::new(), "Tailscale is not running"));
-        assert!(s.sweep.started, "a second failed scan does not restart the sweep");
+        assert!(s.sweep.started, "a second failed scan restarted the sweep");
         s.apply_tailnet(tailnet(vec![device("alpha", true)], ""));
-        assert!(!s.sweep.started, "a recovered tailnet still waits for the all-hosts cadence");
+        assert!(!s.sweep.started, "the empty sweep was not restarted: hosts would wait for the all-hosts cadence");
         s.sweep.begin(s.fetchable_hosts());
         assert_eq!(s.sweep.targets, ["alpha"]);
         assert!(!s.sweep.done);
@@ -633,6 +634,19 @@ mod tests {
         s.sweep.begin(s.fetchable_hosts());
         s.apply_tailnet(tailnet(vec![device("alpha", true)], ""));
         assert!(s.sweep.started && s.sweep.done);
+    }
+
+    #[test]
+    fn a_sweep_whose_targets_were_all_pruned_is_not_restarted_by_a_recovered_tailnet() {
+        let mut s = monitoring(&["alpha", "beta"]);
+        s.apply_tailnet(tailnet(vec![device("alpha", true), device("beta", true)], ""));
+        s.sweep.begin(s.fetchable_hosts());
+        s.config.monitored_hosts.clear();
+        s.prune_unmonitored(Instant::now());
+        assert!(s.sweep.targets.is_empty() && s.sweep.done);
+        s.apply_tailnet(tailnet(Vec::new(), "Tailscale is not running"));
+        s.apply_tailnet(tailnet(vec![device("alpha", true), device("beta", true)], ""));
+        assert!(s.sweep.started && s.sweep.done, "a sweep that had targets was run a second time");
     }
 
     #[test]

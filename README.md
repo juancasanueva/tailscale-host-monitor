@@ -67,6 +67,9 @@ Built in Rust with [gpui-kit](https://gpui-kit.com).
 - Passwordless, key-based SSH from this Mac to each Linux host you monitor. The app runs
   `ssh -o BatchMode=yes`, so it never prompts for a password or passphrase. Use an SSH agent
   or an unencrypted key, and add any needed `User`/`HostName` entries to `~/.ssh/config`.
+  The app also passes `ConnectTimeout=8`, `ServerAliveInterval=10`, and
+  `ServerAliveCountMax=3` on the command line. Command-line options take precedence over
+  `~/.ssh/config`, so these settings can't be changed there.
 - To build: Rust **1.100 or newer** and the Xcode command-line tools (`strip`, `codesign`,
   `swift`, `sips`, `iconutil`).
 
@@ -186,8 +189,14 @@ last change, with mode `0600` (only you can read it).
   Lists are limited to 256 workloads, 64 disks, 16 failed units, and 512 tailnet nodes. A
   host that times out has its SSH process killed.
 - **Host names can't be read as SSH options.** The app runs
-  `ssh -o BatchMode=yes -o ConnectTimeout=8 -- <host>`. The `--` ends the option list, so a
-  host name from the tailnet or the config is always treated as a host. Terminal sessions
+  `ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -- <host>`.
+  The `--` ends the option list, so a host name from the tailnet or the config is always
+  treated as a host.
+- **No SSH process outlives the app.** Each fetch is limited to 15 s. When you quit, the app
+  kills any `ssh` still running and starts no new ones. The keepalive (`ServerAliveInterval=10`,
+  `ServerAliveCountMax=3`) makes an `ssh` left behind by a crash exit within about 30 s once
+  the host stops answering. Because these options are passed on the command line, they take
+  precedence over `~/.ssh/config` and can't be overridden there. Terminal sessions
   use `ssh -t -- <host>`. Values passed to AppleScript are arguments, never pasted into the
   script text.
 - The app uses your own SSH keys, agent, and `~/.ssh/config`. It never stores or asks for

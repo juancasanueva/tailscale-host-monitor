@@ -64,6 +64,9 @@ pub struct Sweep {
     pub started: bool,
     /// Every target has been fetched (or there were none).
     pub done: bool,
+    /// The sweep began with no targets at all (not emptied later by
+    /// [`Sweep::remove`]).
+    pub began_empty: bool,
     pub targets: Vec<String>,
     /// Targets handed to the queue so far.
     pub dispatched: usize,
@@ -80,6 +83,7 @@ impl Sweep {
         targets.retain(|t| seen.insert(t.clone()));
         self.started = true;
         self.done = targets.is_empty();
+        self.began_empty = targets.is_empty();
         self.targets = targets;
         self.dispatched = 0;
         self.finished.clear();
@@ -243,10 +247,27 @@ mod tests {
     }
 
     #[test]
+    fn a_late_finish_of_a_removed_in_flight_target_is_ignored() {
+        let mut sweep = Sweep::default();
+        let t0 = Instant::now();
+        let pacing = Duration::from_secs(2);
+        sweep.begin(vec!["a".into(), "b".into()]);
+        sweep.mark_dispatched(t0);
+        sweep.remove("a");
+        sweep.mark_finished("a");
+        assert!(!sweep.done);
+        assert_eq!(sweep.next_due(t0 + pacing, pacing), Some("b"));
+        sweep.mark_dispatched(t0 + pacing);
+        sweep.mark_finished("b");
+        assert!(sweep.done);
+    }
+
+    #[test]
     fn empty_sweep_is_done_at_once() {
         let mut sweep = Sweep::default();
         sweep.begin(Vec::new());
         assert!(sweep.done);
+        assert!(sweep.began_empty);
         assert_eq!(sweep.progress_text(), None);
     }
 }

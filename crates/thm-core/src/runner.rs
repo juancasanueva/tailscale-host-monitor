@@ -28,7 +28,10 @@
 //! Every child stays registered by its process group from spawn until it is
 //! reaped (or handed to the reaper), so [`kill_all_in_flight`] can kill every
 //! running group when the app quits; registration and reaping share one
-//! lock, so a group is never signalled after its leader was reaped.
+//! lock, so a group is never signalled after its leader was reaped. Once
+//! that kill ran the registry stays closed: a later run is refused before it
+//! spawns, and a child spawned while the kill ran is killed as soon as it
+//! registers, so nothing started around quit outlives it.
 //!
 //! Every entry point blocks for up to the timeout plus graces: call it from
 //! a background thread, never the UI thread.
@@ -77,53 +80,80 @@ static IN_FLIGHT: Groups = Groups::new();
 
 /// SIGKILL the process group of every child a bounded run is still running
 /// (e.g. an `ssh` fetch when the app quits). Returns how many groups were
-/// signalled. The runs themselves then return as killed children.
+/// signalled. The runs themselves then return as killed children. From then
+/// on the process is quitting: every later run fails with
+/// [`io::ErrorKind::Interrupted`] without starting a child, and a child that
+/// was being spawned meanwhile is killed as soon as it registers.
 pub fn kill_all_in_flight() -> usize {
     IN_FLIGHT.kill_all()
 }
 
 /// Registry of the process groups of unreaped children (each group id is the
-/// leader's pid, reserved until that leader is reaped).
-struct Groups(Mutex<Vec<u32>>);
+/// leader's pid, reserved until that leader is reaped). Closed for good by
+/// [`Groups::kill_all`].
+struct Groups(Mutex<Registry>);
+
+struct Registry {
+    pgids: Vec<u32>,
+    /// `kill_all` ran: no new group may be registered.
+    closed: bool,
+}
 
 impl Groups {
     const fn new() -> Self {
-        Self(Mutex::new(Vec::new()))
+        Self(Mutex::new(Registry { pgids: Vec::new(), closed: false }))
     }
 
-    fn insert(&self, pgid: u32) {
-        lock(&self.0).push(pgid);
+    /// Register `pgid`; `false` (and not registered) once closed.
+    fn insert(&self, pgid: u32) -> bool {
+        let mut registry = lock(&self.0);
+        if registry.closed {
+            return false;
+        }
+        registry.pgids.push(pgid);
+        true
+    }
+
+    fn closed(&self) -> bool {
+        lock(&self.0).closed
     }
 
     fn forget(&self, pgid: u32) {
-        lock(&self.0).retain(|g| *g != pgid);
+        lock(&self.0).pgids.retain(|g| *g != pgid);
     }
 
     /// `try_wait` under the registry lock; a reaped child leaves the
     /// registry before anyone could signal its (now reusable) group id.
     fn try_reap(&self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
-        let mut groups = lock(&self.0);
+        let mut registry = lock(&self.0);
         let result = child.try_wait();
         if matches!(result, Ok(Some(_))) {
             let pgid = child.id();
-            groups.retain(|g| *g != pgid);
+            registry.pgids.retain(|g| *g != pgid);
         }
         result
     }
 
-    /// Kill every registered group; the lock is held so none is reaped meanwhile.
+    /// Close the registry and kill every registered group; the lock is held
+    /// so none is reaped or registered meanwhile.
     fn kill_all(&self) -> usize {
-        let groups = lock(&self.0);
-        for pgid in groups.iter() {
+        let mut registry = lock(&self.0);
+        registry.closed = true;
+        for pgid in registry.pgids.iter() {
             signal_group(*pgid);
         }
-        groups.len()
+        registry.pgids.len()
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        lock(&self.0).len()
+        lock(&self.0).pgids.len()
     }
+}
+
+/// Why a run was refused or cut short: [`kill_all_in_flight`] already ran.
+fn quitting() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "the app is quitting")
 }
 
 /// Children that were still unreaped after their kill grace (stuck in an
@@ -267,10 +297,13 @@ fn run_bounded_in(
     probe: MembershipProbe,
     groups: &Groups,
 ) -> io::Result<BoundedRun> {
+    if groups.closed() {
+        return Err(quitting());
+    }
     retry_backlog(&REAPER_BACKLOG);
     let (stdout_ours, stdout_child) = output_channel()?;
     let (stderr_ours, stderr_child) = output_channel()?;
-    let mut child = {
+    let child = {
         let mut command = Command::new(program);
         command
             .args(args)
@@ -282,7 +315,7 @@ fn run_bounded_in(
         // `command` drops here and closes our copies of the child's ends, so
         // EOF arrives once the child and its descendants close theirs.
     };
-    groups.insert(child.id());
+    let mut child = register(child, groups)?;
 
     let overflow = Arc::new(AtomicBool::new(false));
     let abort = Arc::new(AtomicBool::new(false));
@@ -351,6 +384,18 @@ fn run_bounded_in(
         timed_out,
         status,
     })
+}
+
+/// Register a freshly spawned child's process group in `groups`. When
+/// `kill_all` ran since the pre-spawn check, the group is killed and reaped
+/// right away instead, so it cannot outlive the quit.
+fn register(mut child: Child, groups: &Groups) -> io::Result<Child> {
+    if groups.insert(child.id()) {
+        return Ok(child);
+    }
+    let status = kill_and_reap(&mut child, groups);
+    finish_reaping(child, status, groups);
+    Err(quitting())
 }
 
 /// Our read end (with a read timeout) and the child's write end.
@@ -726,6 +771,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::sync::atomic::AtomicUsize;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn returns_the_full_text_under_the_byte_budget() {
@@ -1050,6 +1096,56 @@ mod tests {
         assert!(eventually_dead(&holder(&run)), "a group member survived kill_all");
         assert_eq!(GROUPS.len(), 0, "a reaped child stayed registered");
         assert_eq!(GROUPS.kill_all(), 0);
+    }
+
+    #[test]
+    fn after_kill_all_a_run_is_refused_without_spawning() {
+        static GROUPS: Groups = Groups::new();
+        assert_eq!(GROUPS.kill_all(), 0);
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let marker = std::env::temp_dir().join(format!("thm-quit-{}-{nanos}", std::process::id()));
+        let limits = RunLimits { timeout: Duration::from_secs(5), max_stdout: 4096, max_stderr: 4096 };
+        let script = format!("touch '{}'", marker.display());
+        let result = run_bounded_in(Path::new("/bin/sh"), &["-c", &script], &limits, group_membership, &GROUPS);
+        let spawned = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        assert!(result.is_err(), "a run started after kill_all: {result:?}");
+        assert!(!spawned, "a child was spawned after kill_all");
+        assert_eq!(GROUPS.len(), 0);
+    }
+
+    #[test]
+    fn a_child_registered_after_kill_all_is_killed_at_once() {
+        // kill_all ran between the pre-spawn check and the registration.
+        static GROUPS: Groups = Groups::new();
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .expect("spawn sh");
+        let leader = child.id().to_string();
+        let mut line = String::new();
+        io::BufRead::read_line(&mut io::BufReader::new(child.stdout.take().expect("stdout")), &mut line)
+            .expect("holder pid");
+        let member = line.trim().to_owned();
+        assert_eq!(GROUPS.kill_all(), 0);
+        let registered = register(child, &GROUPS);
+        let leader_dead = eventually_dead(&leader);
+        let member_dead = eventually_dead(&member);
+        if !member_dead {
+            let _ = signal("-KILL", &member);
+        }
+        if let Ok(mut child) = registered {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("a child registered after kill_all was kept running");
+        }
+        assert!(leader_dead, "the late child survived kill_all");
+        assert!(member_dead, "a member of the late child's group survived kill_all");
+        assert_eq!(GROUPS.len(), 0, "the late child stayed registered");
     }
 
     #[test]
