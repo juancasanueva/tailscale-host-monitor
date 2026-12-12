@@ -368,6 +368,9 @@ pub fn migrate_legacy_config(old: &Path, new: &Path) -> io::Result<bool> {
         fs::create_dir_all(dir)?;
     }
     if fs::rename(old, new).is_err() {
+        if new.symlink_metadata().is_ok() {
+            return Ok(false); // another instance moved it first: use that file
+        }
         copy_then_remove(old, new)?;
     }
     if let Some(dir) = old.parent() {
@@ -382,7 +385,7 @@ pub fn migrate_legacy_config(old: &Path, new: &Path) -> io::Result<bool> {
 /// done, so the caller never splits edits across two files.
 pub fn copy_then_remove(old: &Path, new: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    let mode = fs::metadata(old)?.permissions().mode() & 0o7777;
+    let mode = fs::metadata(old)?.permissions().mode() & 0o777;
     let bytes = fs::read(old)?;
     write_atomic(new, &bytes, Some(mode))?;
     let _ = fs::remove_file(old);

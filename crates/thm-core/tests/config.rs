@@ -423,6 +423,58 @@ fn a_failed_copy_writes_nothing_and_keeps_the_old_file() {
 }
 
 #[test]
+fn a_failed_removal_after_copy_counts_as_moved() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new();
+    let old = scratch.0.join("old/config.json");
+    let new = scratch.0.join("new/config.json");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, OLD_CONFIG).unwrap();
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o640)).unwrap();
+    // A read-only old directory makes both the rename and the removal fail.
+    fs::set_permissions(old.parent().unwrap(), fs::Permissions::from_mode(0o555)).unwrap();
+    let moved = migrate_legacy_config(&old, &new);
+    fs::set_permissions(old.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(moved.unwrap(), "a complete copy exists, so the app must use it");
+    assert_eq!(fs::read_to_string(&new).unwrap(), OLD_CONFIG);
+    assert_eq!(fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o640);
+    assert!(old.exists(), "the stale old file could not be removed");
+    assert!(!migrate_legacy_config(&old, &new).unwrap(), "a relaunch keeps using the new file");
+}
+
+#[test]
+fn an_unwritable_dot_config_fails_and_keeps_the_old_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new();
+    let old = scratch.0.join("old/config.json");
+    let dot_config = scratch.0.join(".config");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, OLD_CONFIG).unwrap();
+    fs::create_dir_all(&dot_config).unwrap();
+    fs::set_permissions(&dot_config, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = migrate_legacy_config(&old, &dot_config.join("TailscaleHostMonitor/config.json"));
+    fs::set_permissions(&dot_config, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&old).unwrap(), OLD_CONFIG, "the old config is intact");
+}
+
+#[test]
+fn a_dangling_symlink_at_the_new_path_is_never_replaced() {
+    let scratch = Scratch::new();
+    let old = scratch.0.join("old/config.json");
+    let new = scratch.0.join("new/config.json");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, OLD_CONFIG).unwrap();
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(scratch.0.join("nowhere"), &new).unwrap();
+
+    assert!(!migrate_legacy_config(&old, &new).unwrap());
+    assert_eq!(fs::read_to_string(&old).unwrap(), OLD_CONFIG);
+}
+
+#[test]
 fn an_existing_new_config_is_never_overwritten() {
     let scratch = Scratch::new();
     let old = scratch.0.join("old/config.json");

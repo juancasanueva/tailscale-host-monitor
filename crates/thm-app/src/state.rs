@@ -122,7 +122,9 @@ impl AppState {
         if let (Some(new), Some(old)) = (config_path.clone(), legacy_config_path())
             && let Err(error) = migrate_legacy_config(&old, &new)
         {
-            migration_error = Some(format!("Could not move config.json to {}: {error}", new.display()));
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+            let shown = new.strip_prefix(&home).map_or_else(|_| new.display().to_string(), |p| format!("~/{}", p.display()));
+            migration_error = Some(format!("Could not move config.json to {shown}: {error}"));
             config_path = Some(old);
         }
         let cache_path = thm_core::config::default_cache_path();
