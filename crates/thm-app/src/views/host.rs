@@ -975,23 +975,33 @@ fn storage(c: &Cockpit, info: &HostMetrics, cx: &mut Context<AppView>) -> Div {
                         .min_w_0()
                         .gap(px(4.))
                         .child(
+                            // The name group grows to push the percentage right. Not
+                            // `ml_auto` on the percentage: Taffy 0.9 (gpui 0.2.2) drops
+                            // every gap in a row once an auto margin takes its free space.
                             h_row()
                                 .gap(px(6.))
                                 .min_w_0()
                                 .child(
-                                    div()
+                                    h_row()
+                                        .flex_1()
                                         .min_w_0()
-                                        .overflow_hidden()
-                                        .font_family(MONO)
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(if muted { theme::TX3 } else { theme::TX })
-                                        .child(truncated(model::mask_mount(c.privacy, i, &disk.mount))),
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .font_family(MONO)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(if muted { theme::TX3 } else { theme::TX })
+                                                .child(truncated(model::mask_mount(c.privacy, i, &disk.mount))),
+                                        )
+                                        .children(more)
+                                        // One line even when a probe measures it at width 0
+                                        // (see `thm_ui::text`).
+                                        .child(div().flex_none().text_size(px(11.)).text_color(theme::TX3).child(truncated(fstype))),
                                 )
-                                .children(more)
-                                .child(div().flex_none().text_size(px(11.)).text_color(theme::TX3).child(fstype))
                                 .child(
                                     div()
-                                        .ml_auto()
                                         .flex_none()
                                         .font_family(MONO)
                                         .font_weight(FontWeight::SEMIBOLD)

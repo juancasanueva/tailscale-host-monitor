@@ -183,8 +183,19 @@ pub fn heading(title: impl IntoElement) -> Div {
 }
 
 /// Right-aligned meta caption for a [`heading`].
+///
+/// It grows into the free space and right-aligns its content instead of
+/// using `ml_auto`: Taffy 0.9 (gpui 0.2.2) drops every `gap` of a row that
+/// has an auto margin, so a "Muted" chip would touch the title.
 pub fn meta(text: impl IntoElement) -> Div {
-    div().ml_auto().text_size(px(theme::TEXT_SMALL)).font_weight(FontWeight::NORMAL).text_color(theme::TX3).child(text)
+    div()
+        .flex()
+        .flex_1()
+        .justify_end()
+        .text_size(px(theme::TEXT_SMALL))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(theme::TX3)
+        .child(text)
 }
 
 /// Inline meta caption (no auto margin).
