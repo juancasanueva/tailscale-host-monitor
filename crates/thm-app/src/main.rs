@@ -43,11 +43,16 @@ fn set_app_menus(cx: &mut App) {
     ]);
 }
 
-/// Quit after killing any SSH fetch or tailscale scan still running, so no
-/// child (each runs in its own process group) outlives the app.
+/// Quit after killing any SSH fetch or tailscale scan still running and
+/// hanging up every terminal tab's `ssh`, so no child outlives the app.
 fn quit(cx: &mut App) {
-    thm_core::runner::kill_all_in_flight();
+    kill_children();
     cx.quit();
+}
+
+fn kill_children() {
+    thm_core::runner::kill_all_in_flight();
+    terminal::kill_all();
 }
 
 fn main() {
@@ -77,7 +82,7 @@ fn main() {
 
         // Dock / system quit paths that bypass the Quit action.
         cx.on_app_quit(|_| {
-            thm_core::runner::kill_all_in_flight();
+            kill_children();
             async {}
         })
         .detach();

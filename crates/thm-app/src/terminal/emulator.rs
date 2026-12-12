@@ -144,9 +144,9 @@ impl Emulator {
     }
 
     /// Resize the grid; the primary screen reflows.
-    pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) -> Effects {
-        let _ = self.terminal.resize(cols.max(1), rows.max(1), cell_w.max(1), cell_h.max(1));
-        self.drain()
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) -> Result<Effects> {
+        self.terminal.resize(cols.max(1), rows.max(1), cell_w.max(1), cell_h.max(1)).map_err(fault)?;
+        Ok(self.drain())
     }
 
     /// Scroll the viewport by `lines` (negative = towards older output).
@@ -254,7 +254,7 @@ fn read_cell(cell: &CellIteration<'_>, col: u16, wide: bool, fg: Rgb, bg: Rgb) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::input::key_input;
+    use crate::terminal::input::{Route, route};
     use gpui_kit::Keystroke;
 
     const FG: Rgb = Rgb { r: 0xe8, g: 0xeb, b: 0xf1 };
@@ -308,23 +308,39 @@ mod tests {
     }
 
     #[test]
+    fn cursor_position_reports_are_answered() {
+        let mut emu = emulator();
+        assert_eq!(emu.write(b"ab\x1b[6n").reply, b"\x1b[1;3R");
+    }
+
+    #[test]
+    fn clipboard_writes_get_no_reply() {
+        let mut emu = emulator();
+        let effects = emu.write(b"\x1b]52;c;aGVsbG8=\x07");
+        assert!(effects.reply.is_empty(), "OSC 52 must stay silent, got {:?}", effects.reply);
+        assert_eq!(effects.title, None);
+    }
+
+    #[test]
     fn resize_changes_the_grid() {
         let mut emu = emulator();
-        emu.resize(40, 10, 8, 16);
+        emu.resize(40, 10, 8, 16).expect("resize");
         assert_eq!(emu.size(), (40, 10));
         assert_eq!(emu.screen().expect("screen").rows.len(), 10);
     }
 
     fn encode(emu: &mut Emulator, source: &'static str) -> Vec<u8> {
-        let input = key_input(&Keystroke::parse(source).expect("keystroke")).expect("terminal key");
+        let Route::Encode(input) = route(&Keystroke::parse(source).expect("keystroke")) else {
+            panic!("{source} is not an encoded key");
+        };
         emu.encode_key(&input, false)
     }
 
     #[test]
     fn keys_encode_to_terminal_input() {
         let mut emu = emulator();
-        assert_eq!(encode(&mut emu, "a"), b"a");
         assert_eq!(encode(&mut emu, "ctrl-c"), [0x03]);
+        assert_eq!(encode(&mut emu, "ctrl-a"), [0x01]);
         assert_eq!(encode(&mut emu, "escape"), [0x1b]);
         assert_eq!(encode(&mut emu, "enter"), b"\r");
         assert_eq!(encode(&mut emu, "tab"), b"\t");

@@ -40,6 +40,8 @@ pub const ROOT_CONTEXT: &str = "AppView";
 /// Context predicate for single-key shortcuts: not while an input or a
 /// terminal has focus.
 pub const SHORTCUT_CONTEXT: &str = "AppView && !Input && !Terminal";
+/// Context predicate for Cmd chords that inputs keep (they work in a terminal).
+pub const CMD_SHORTCUT_CONTEXT: &str = "AppView && !Input";
 /// Context predicate for non-Cmd keys that also work inside inputs.
 pub const OUTSIDE_TERMINAL_CONTEXT: &str = "AppView && !Terminal";
 /// Key context of a terminal session view.
@@ -114,12 +116,12 @@ pub const SHORTCUT_HELP: &[(&str, &str)] = &[
 /// Cmd chords stay with the app everywhere; other keys never fire while a
 /// terminal has focus.
 fn context_for(key: &str, in_input: bool) -> &'static str {
-    if key.starts_with("cmd-") || key.contains("-cmd-") {
-        ROOT_CONTEXT
-    } else if in_input {
-        OUTSIDE_TERMINAL_CONTEXT
-    } else {
-        SHORTCUT_CONTEXT
+    let cmd = key.starts_with("cmd-") || key.contains("-cmd-");
+    match (cmd, in_input) {
+        (true, true) => ROOT_CONTEXT,
+        (true, false) => CMD_SHORTCUT_CONTEXT,
+        (false, true) => OUTSIDE_TERMINAL_CONTEXT,
+        (false, false) => SHORTCUT_CONTEXT,
     }
 }
 
@@ -244,5 +246,38 @@ mod tests {
         assert!(resolve("t", &input).is_empty());
         assert_eq!(resolve("escape", &input), ["thm::BackToHost"]);
         assert_eq!(resolve("cmd-r", &input), ["thm::RefreshSelected"]);
+    }
+
+    /// Resolve `key` against one extra binding with the context `binding`
+    /// gives a KEYMAP entry.
+    fn resolve_extra(key: &'static str, in_input: bool, stack: &[&str]) -> Vec<&'static str> {
+        let keymap = Keymap::new(vec![KeyBinding::new(key, NextView, Some(context_for(key, in_input)))]);
+        let stack: Vec<KeyContext> = stack.iter().map(|c| KeyContext::parse(c).expect("context")).collect();
+        let input = [Keystroke::parse(key).expect("keystroke")];
+        keymap.bindings_for_input(&input, &stack).0.iter().map(|b| b.action().name()).collect()
+    }
+
+    #[test]
+    fn a_cmd_chord_not_meant_for_inputs_stays_out_of_inputs() {
+        let input = ["Root", ROOT_CONTEXT, "Input"];
+        assert!(resolve_extra("cmd-x", false, &input).is_empty());
+        // Cmd chords stay with the app in a terminal (S5) and the shell.
+        assert_eq!(resolve_extra("cmd-x", false, &["Root", ROOT_CONTEXT, TERMINAL_CONTEXT]), ["thm::NextView"]);
+        assert_eq!(resolve_extra("cmd-x", false, &["Root", ROOT_CONTEXT]), ["thm::NextView"]);
+        // An input-safe Cmd chord works everywhere.
+        assert_eq!(resolve_extra("cmd-x", true, &input), ["thm::NextView"]);
+    }
+
+    #[test]
+    fn a_terminal_nested_in_the_pane_still_gets_every_key() {
+        let nested = ["Root", ROOT_CONTEXT, "Resizable", "TabPanel", TERMINAL_CONTEXT];
+        for (key, _, _) in KEYMAP.iter().filter(|(k, _, _)| !k.starts_with("cmd-")) {
+            assert!(resolve(key, &nested).is_empty(), "{key} must reach the terminal");
+        }
+        for key in ["tab", "shift-tab", "escape", "left", "ctrl-c"] {
+            assert!(resolve(key, &nested).is_empty(), "{key} must reach the terminal");
+        }
+        assert_eq!(resolve("cmd-r", &nested), ["thm::RefreshSelected"]);
+        assert_eq!(resolve("cmd-w", &nested), ["thm::CloseTerminalTab"]);
     }
 }

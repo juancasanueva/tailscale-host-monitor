@@ -13,8 +13,12 @@ mod emulator;
 mod input;
 mod pty;
 
+pub use pty::kill_all;
+
+use std::future::poll_fn;
 use std::ops::Range;
 use std::rc::Rc;
+use std::task::Poll;
 
 use gpui_kit::*;
 
@@ -28,6 +32,12 @@ const FONT_SIZE: f32 = 12.;
 const LINE_HEIGHT: f32 = 1.3;
 /// Grid until the first layout measures the pane.
 const INITIAL_GRID: (u16, u16) = (80, 24);
+/// Most program output parsed per UI update; the task yields between
+/// batches so input and painting keep up with a flood of output.
+const OUTPUT_BATCH: usize = 128 << 10;
+/// Inner padding of the grid (left and right; top).
+const PAD_X: f32 = 8.;
+const PAD_TOP: f32 = 4.;
 
 /// What a session reports to its owner (tab labels, close-on-exit).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,9 +55,13 @@ pub struct TerminalSession {
     focus: FocusHandle,
     emu: Emulator,
     pty: pty::Pty,
-    /// Cached snapshot; `None` after anything changed the screen.
-    screen: Option<Rc<Screen>>,
+    /// Last good snapshot; kept when a new one fails.
+    screen: Rc<Screen>,
+    /// The emulator changed since `screen` was taken.
+    dirty: bool,
     grid: (u16, u16),
+    /// Grid a resize failed for (logged once, retried on the next change).
+    resize_failed: Option<(u16, u16)>,
     /// Grid origin and cell size from the last layout.
     layout: Option<(Point<Pixels>, Size<Pixels>)>,
     title: Option<String>,
@@ -74,18 +88,20 @@ impl TerminalSession {
         Ok(cx.new(|cx| {
             let output = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 loop {
-                    let (bytes, closed) = inbox.next().await;
+                    let batch = inbox.next(OUTPUT_BATCH).await;
+                    let finished = batch.exit.is_some();
                     let alive = this
                         .update(cx, |session, cx| {
-                            session.output(&bytes, cx);
-                            if closed {
-                                session.finish(cx);
+                            session.output(&batch.bytes, cx);
+                            if let Some(exit) = &batch.exit {
+                                session.finish(exit, cx);
                             }
                         })
                         .is_ok();
-                    if closed || !alive {
+                    if finished || !alive {
                         break;
                     }
+                    yield_now().await;
                 }
             });
             Self {
@@ -94,8 +110,10 @@ impl TerminalSession {
                 focus: cx.focus_handle(),
                 emu,
                 pty,
-                screen: None,
+                screen: Rc::default(),
+                dirty: true,
                 grid: (cols, rows),
+                resize_failed: None,
                 layout: None,
                 title: None,
                 exited: false,
@@ -128,7 +146,7 @@ impl TerminalSession {
     }
 
     fn apply(&mut self, effects: Effects, cx: &mut Context<Self>) {
-        self.screen = None;
+        self.dirty = true;
         if !self.exited {
             self.pty.write(effects.reply);
         }
@@ -138,18 +156,15 @@ impl TerminalSession {
         }
     }
 
-    /// The program side closed: keep the screen, note the exit, hide the cursor.
-    fn finish(&mut self, cx: &mut Context<Self>) {
+    /// The program exited: keep the screen, note the exit, hide the cursor.
+    fn finish(&mut self, exit: &pty::Exit, cx: &mut Context<Self>) {
         if self.exited {
             return;
         }
         self.exited = true;
-        let note = match self.pty.exit_code() {
-            Some(code) if code != 0 => format!("[process exited: {code}]"),
-            _ => "[process exited]".to_owned(),
-        };
+        let note = exit.note();
         self.emu.write(format!("\x1b[0m\r\n\x1b[2m{note}\x1b[0m\x1b[?25l").as_bytes());
-        self.screen = None;
+        self.dirty = true;
         cx.emit(TerminalEvent::Exited);
         cx.notify();
     }
@@ -159,29 +174,37 @@ impl TerminalSession {
             return;
         }
         self.emu.scroll_to_bottom();
-        self.screen = None;
+        self.dirty = true;
         self.pty.write(bytes);
         cx.notify();
     }
 
     fn snapshot(&mut self) -> Rc<Screen> {
-        if let Some(screen) = &self.screen {
-            return screen.clone();
+        if std::mem::take(&mut self.dirty) {
+            self.screen = refreshed(&self.screen, self.emu.screen());
         }
-        let screen = Rc::new(self.emu.screen().unwrap_or_default());
-        self.screen = Some(screen.clone());
-        screen
+        self.screen.clone()
     }
 
     /// Record the laid-out grid; resize emulator and PTY when it changed.
     fn layout(&mut self, origin: Point<Pixels>, cell: Size<Pixels>, grid: (u16, u16), cx: &mut Context<Self>) -> Rc<Screen> {
         self.layout = Some((origin, cell));
-        if grid != self.grid {
-            self.grid = grid;
+        if grid != self.grid && self.resize_failed != Some(grid) {
             let (w, h) = (f32::from(cell.width).round() as u16, f32::from(cell.height).round() as u16);
-            let effects = self.emu.resize(grid.0, grid.1, w.into(), h.into());
-            self.pty.resize(grid.0, grid.1, w, h);
-            self.apply(effects, cx);
+            match self.emu.resize(grid.0, grid.1, w.into(), h.into()) {
+                Ok(effects) => {
+                    self.grid = grid;
+                    self.resize_failed = None;
+                    if let Err(error) = self.pty.resize(grid.0, grid.1, w, h) {
+                        eprintln!("terminal: PTY resize to {}x{} failed: {error}", grid.0, grid.1);
+                    }
+                    self.apply(effects, cx);
+                }
+                Err(error) => {
+                    eprintln!("terminal: resize to {}x{} failed: {error}", grid.0, grid.1);
+                    self.resize_failed = Some(grid);
+                }
+            }
         }
         self.snapshot()
     }
@@ -190,7 +213,9 @@ impl TerminalSession {
         if self.marked.is_some() {
             return;
         }
-        let Some(key) = input::key_input(&event.keystroke) else {
+        // Typed text is left to the platform input handler, which commits it
+        // through `replace_text_in_range` (dead keys and IMEs included).
+        let input::Route::Encode(key) = input::route(&event.keystroke) else {
             return;
         };
         // Consumed here, so the platform does not also insert it as text.
@@ -214,7 +239,7 @@ impl TerminalSession {
         self.scroll_rest = lines - whole;
         if whole != 0. {
             self.emu.scroll(-(whole as isize));
-            self.screen = None;
+            self.dirty = true;
             cx.notify();
         }
     }
@@ -264,6 +289,37 @@ impl Metrics {
     }
 }
 
+/// Let other foreground work (input, painting) run before the next batch.
+async fn yield_now() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if std::mem::replace(&mut yielded, true) {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+/// The new snapshot, or the previous one (logged) when taking it failed, so
+/// an error never blanks the pane.
+fn refreshed(previous: &Rc<Screen>, next: Result<Screen, String>) -> Rc<Screen> {
+    match next {
+        Ok(screen) => Rc::new(screen),
+        Err(error) => {
+            eprintln!("terminal: keeping the previous screen: {error}");
+            previous.clone()
+        }
+    }
+}
+
+/// Grid that fits a `width` × `height` pane inside the inner padding.
+fn padded_grid_size(width: f32, height: f32, cell_w: f32, cell_h: f32) -> (u16, u16) {
+    grid_size(width - 2. * PAD_X, height - PAD_TOP, cell_w, cell_h)
+}
+
 /// Columns and rows that fit `width` × `height` with cells of `cell_w` ×
 /// `cell_h` (at least 1 × 1).
 pub fn grid_size(width: f32, height: f32, cell_w: f32, cell_h: f32) -> (u16, u16) {
@@ -277,18 +333,19 @@ fn grid(session: Entity<TerminalSession>, focus: FocusHandle, focused: bool) -> 
     canvas(
         move |bounds, window, cx| {
             let metrics = Metrics::measure(window);
-            let grid = grid_size(
+            let grid = padded_grid_size(
                 bounds.size.width.into(),
                 bounds.size.height.into(),
                 metrics.cell.width.into(),
                 metrics.cell.height.into(),
             );
-            let screen = session.update(cx, |s, cx| s.layout(bounds.origin, metrics.cell, grid, cx));
-            (metrics, screen)
+            let origin = point(bounds.origin.x + px(PAD_X), bounds.origin.y + px(PAD_TOP));
+            let screen = session.update(cx, |s, cx| s.layout(origin, metrics.cell, grid, cx));
+            (metrics, origin, screen)
         },
-        move |bounds, (metrics, screen), window, cx| {
+        move |bounds, (metrics, origin, screen), window, cx| {
             window.handle_input(&focus, ElementInputHandler::new(bounds, input), cx);
-            paint(&screen, bounds, &metrics, focused, window, cx);
+            paint(&screen, bounds, origin, &metrics, focused, window, cx);
         },
     )
     .size_full()
@@ -312,11 +369,19 @@ fn same_look(a: &Cell, b: &Cell) -> bool {
     (a.fg, a.bold, a.italic, a.faint, a.underline, a.strike) == (b.fg, b.bold, b.italic, b.faint, b.underline, b.strike)
 }
 
-fn paint(screen: &Screen, bounds: Bounds<Pixels>, m: &Metrics, focused: bool, window: &mut Window, cx: &mut App) {
+fn paint(
+    screen: &Screen,
+    bounds: Bounds<Pixels>,
+    origin: Point<Pixels>,
+    m: &Metrics,
+    focused: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     window.paint_quad(fill(bounds, color(screen.bg)));
     let cell_bounds = |col: u16, row: usize, cols: u16| {
         Bounds::new(
-            point(bounds.origin.x + m.cell.width * f32::from(col), bounds.origin.y + m.cell.height * row as f32),
+            point(origin.x + m.cell.width * f32::from(col), origin.y + m.cell.height * row as f32),
             size(m.cell.width * f32::from(cols), m.cell.height),
         )
     };
@@ -458,7 +523,7 @@ impl EntityInputHandler for TerminalSession {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let (origin, cell) = self.layout?;
-        let (col, row) = self.screen.as_ref().and_then(|s| s.cursor).map_or((0, 0), |c| (c.col, c.row));
+        let (col, row) = self.screen.cursor.map_or((0, 0), |c| (c.col, c.row));
         Some(Bounds::new(
             point(origin.x + cell.width * f32::from(col), origin.y + cell.height * f32::from(row)),
             cell,
@@ -473,7 +538,7 @@ impl EntityInputHandler for TerminalSession {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the `gpui_kit::*` glob would shadow `#[test]`.
-    use super::{Rgb, color, grid_size, rgb_of, theme};
+    use super::{PAD_TOP, PAD_X, Rc, Rgb, Screen, color, grid_size, padded_grid_size, refreshed, rgb_of, theme};
 
     #[test]
     fn grid_size_floors_to_whole_cells_with_a_minimum_of_one() {
@@ -484,6 +549,23 @@ mod tests {
         assert_eq!(grid_size(800., 400., 0., 0.), (1, 1));
         assert_eq!(grid_size(f32::NAN, 400., 8., 16.), (1, 25));
         assert_eq!(grid_size(1e9, 1e9, 1., 1.), (u16::MAX, u16::MAX));
+    }
+
+    #[test]
+    fn the_grid_fits_inside_the_padding() {
+        let (w, h) = (800. + 2. * PAD_X, 400. + PAD_TOP);
+        assert_eq!(padded_grid_size(w, h, 8., 16.), (100, 25));
+        assert_eq!(padded_grid_size(w - 1., h - 1., 8., 16.), (99, 24));
+        assert_eq!(padded_grid_size(4., 2., 8., 16.), (1, 1));
+    }
+
+    #[test]
+    fn a_failed_snapshot_keeps_the_previous_screen() {
+        let previous = Rc::new(Screen { rows: vec![Vec::new(); 3], ..Screen::default() });
+        let kept = refreshed(&previous, Err("libghostty-vt: OutOfMemory".into()));
+        assert!(Rc::ptr_eq(&kept, &previous));
+        let fresh = refreshed(&previous, Ok(Screen::default()));
+        assert!(fresh.rows.is_empty());
     }
 
     #[test]
