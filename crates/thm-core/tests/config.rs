@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{json, Value};
 use thm_core::config::{
-    default_cache_path, default_config_path, legacy_config_path, load_cache, migrate_legacy_config, save_cache,
+    copy_then_remove, default_cache_path, default_config_path, legacy_config_path, load_cache, migrate_legacy_config,
+    save_cache,
     AppConfig, MuteSet, TAILNET_ERROR_ID, TAILNET_PSEUDO_HOST,
 };
 use thm_core::model::ServerSnapshot;
@@ -384,9 +385,41 @@ fn a_legacy_config_is_moved_to_the_new_location() {
     assert!(migrate_legacy_config(&old, &new).unwrap(), "reports that it moved the file");
     assert_eq!(fs::read_to_string(&new).unwrap(), OLD_CONFIG, "contents carried over byte for byte");
     assert!(!old.exists(), "the old file is gone");
+    assert!(!old.parent().unwrap().exists(), "the emptied old directory is removed");
     let loaded = AppConfig::load(&new);
     assert_eq!(loaded.monitored_hosts, ["nas"]);
     assert!(loaded.privacy_mode);
+}
+
+#[test]
+fn the_copy_fallback_keeps_contents_and_permissions_and_removes_the_old_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new();
+    let old = scratch.0.join("old/config.json");
+    let new = scratch.0.join("new/config.json");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, OLD_CONFIG).unwrap();
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o600)).unwrap();
+
+    copy_then_remove(&old, &new).unwrap();
+    assert_eq!(fs::read_to_string(&new).unwrap(), OLD_CONFIG);
+    assert_eq!(fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!old.exists());
+}
+
+#[test]
+fn a_failed_copy_writes_nothing_and_keeps_the_old_file() {
+    let scratch = Scratch::new();
+    let old = scratch.0.join("old/config.json");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, OLD_CONFIG).unwrap();
+    let blocker = scratch.0.join("file-not-dir");
+    fs::write(&blocker, "x").unwrap();
+    let new = blocker.join("config.json"); // parent is a file: the copy cannot be written
+
+    assert!(copy_then_remove(&old, &new).is_err());
+    assert!(migrate_legacy_config(&old, &new).is_err());
+    assert_eq!(fs::read_to_string(&old).unwrap(), OLD_CONFIG, "the old config is intact");
 }
 
 #[test]

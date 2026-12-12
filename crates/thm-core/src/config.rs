@@ -355,8 +355,11 @@ pub fn legacy_config_path() -> Option<PathBuf> {
 /// Returns `Ok(true)` when the file was moved and `Ok(false)` when there was
 /// nothing to do (no old file, or a config already exists at `new`, which is
 /// never overwritten). The old file's directory is removed if it is left
-/// empty. Across file systems (e.g. a symlinked `~/.config`) the file is
-/// copied atomically and the old one removed only after the copy succeeded.
+/// empty. When the rename fails (e.g. a `~/.config` symlinked to another
+/// file system) the move falls back to [`copy_then_remove`].
+///
+/// An `Err` means no config exists at `new`, so the caller can keep using
+/// `old`; once a complete copy exists at `new` the result is `Ok(true)`.
 pub fn migrate_legacy_config(old: &Path, new: &Path) -> io::Result<bool> {
     if new.symlink_metadata().is_ok() || !old.is_file() {
         return Ok(false);
@@ -365,14 +368,25 @@ pub fn migrate_legacy_config(old: &Path, new: &Path) -> io::Result<bool> {
         fs::create_dir_all(dir)?;
     }
     if fs::rename(old, new).is_err() {
-        let bytes = fs::read(old)?;
-        write_atomic(new, &bytes, None)?;
-        fs::remove_file(old)?;
+        copy_then_remove(old, new)?;
     }
     if let Some(dir) = old.parent() {
         let _ = fs::remove_dir(dir); // only succeeds when empty
     }
     Ok(true)
+}
+
+/// Copy `old` to `new` atomically with the same permission bits, then remove
+/// `old`. Fails only when the copy fails (nothing is written at `new`); a
+/// failed removal leaves a stale duplicate at `old` but the move counts as
+/// done, so the caller never splits edits across two files.
+pub fn copy_then_remove(old: &Path, new: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = fs::metadata(old)?.permissions().mode() & 0o7777;
+    let bytes = fs::read(old)?;
+    write_atomic(new, &bytes, Some(mode))?;
+    let _ = fs::remove_file(old);
+    Ok(())
 }
 
 /// `~/Library/Caches/TailscaleHostMonitor/snapshots.json`; `None` without `HOME`.

@@ -129,7 +129,9 @@ impl AppState {
         let config = config_path.as_deref().map(AppConfig::load).unwrap_or_default();
         let snapshots = cache_path.as_deref().map(thm_core::config::load_cache).unwrap_or_default();
         let mut state = Self::new(config, config_path, cache_path, snapshots);
-        state.config_error = migration_error;
+        if migration_error.is_some() {
+            state.config_error = migration_error;
+        }
         state
     }
 
