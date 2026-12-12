@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::clock::now_iso8601;
 use crate::js;
 use crate::model::{TailnetConnectionType, TailnetDevice, TailnetSnapshot};
-use crate::runner::{run_bounded_with, spawn_failure, RunLimits};
+use crate::runner::{run_bounded_env, spawn_failure, RunLimits};
 
 pub const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_TAILSCALE_STDOUT_BYTES: usize = 4_194_304; // 4 MiB
@@ -30,6 +30,11 @@ pub const MACOS_APP_CLI: &str = "/Applications/Tailscale.app/Contents/MacOS/Tail
 pub const HOMEBREW_CLIS: [&str; 2] = ["/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"];
 /// Environment variable that overrides CLI discovery.
 pub const TAILSCALE_BIN_ENV: &str = "TAILSCALE_BIN";
+/// The Tailscale.app binary is both the GUI and the CLI. Started without a
+/// terminal (e.g. by an app launched from Finder) it tries to start the GUI
+/// and prints "The Tailscale GUI failed to start"; this forces CLI mode.
+/// Other `tailscale` binaries ignore it.
+pub const TAILSCALE_CLI_MODE_ENV: (&str, &str) = ("TAILSCALE_BE_CLI", "1");
 
 const INSTALL_HINT: &str = "Install the Tailscale app or set TAILSCALE_BIN to discover nodes";
 
@@ -242,7 +247,7 @@ pub fn collect_tailnet_snapshot_with(program: &Path) -> TailnetSnapshot {
 
 /// [`collect_tailnet_snapshot_with`] with explicit budgets.
 pub fn collect_tailnet_snapshot_with_limits(program: &Path, limits: &RunLimits) -> TailnetSnapshot {
-    let run = match run_bounded_with(program, &["status", "--json"], limits) {
+    let run = match run_bounded_env(program, &["status", "--json"], &[TAILSCALE_CLI_MODE_ENV], limits) {
         Ok(run) => run,
         Err(error) => return unavailable("Unavailable", spawn_failure("tailscale", &error, INSTALL_HINT)),
     };

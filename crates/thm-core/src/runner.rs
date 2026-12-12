@@ -292,7 +292,18 @@ pub fn run_bounded(
 /// whose output is held open). Once the direct child exited on its own the
 /// run is never a timeout: everything it wrote has been read.
 pub fn run_bounded_with(program: &Path, args: &[&str], limits: &RunLimits) -> io::Result<BoundedRun> {
-    run_bounded_in(program, args, limits, group_membership, &IN_FLIGHT)
+    run_bounded_env(program, args, &[], limits)
+}
+
+/// [`run_bounded_with`] with extra environment variables for the child
+/// (added to the inherited environment).
+pub fn run_bounded_env(
+    program: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    limits: &RunLimits,
+) -> io::Result<BoundedRun> {
+    run_bounded_in(program, args, env, limits, group_membership, &IN_FLIGHT)
 }
 
 /// [`run_bounded_with`] with the group membership check and the in-flight
@@ -300,6 +311,7 @@ pub fn run_bounded_with(program: &Path, args: &[&str], limits: &RunLimits) -> io
 fn run_bounded_in(
     program: &Path,
     args: &[&str],
+    env: &[(&str, &str)],
     limits: &RunLimits,
     probe: MembershipProbe,
     groups: &Groups,
@@ -314,6 +326,7 @@ fn run_bounded_in(
         let mut command = Command::new(program);
         command
             .args(args)
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::from(OwnedFd::from(stdout_child)))
             .stderr(Stdio::from(OwnedFd::from(stderr_child)))
@@ -886,7 +899,7 @@ mod tests {
 
     fn sh_probed(script: &str, timeout: Duration, probe: MembershipProbe) -> BoundedRun {
         let limits = RunLimits { timeout, max_stdout: 4096, max_stderr: 4096 };
-        run_bounded_in(Path::new("/bin/sh"), &["-c", script], &limits, probe, &IN_FLIGHT).expect("spawn sh")
+        run_bounded_in(Path::new("/bin/sh"), &["-c", script], &[], &limits, probe, &IN_FLIGHT).expect("spawn sh")
     }
 
     fn holder(run: &BoundedRun) -> String {
@@ -1078,7 +1091,7 @@ mod tests {
     fn sh_in(script: &str, timeout: Duration, groups: &Groups) -> (BoundedRun, Duration) {
         let limits = RunLimits { timeout, max_stdout: 4096, max_stderr: 4096 };
         let started = Instant::now();
-        let run = run_bounded_in(Path::new("/bin/sh"), &["-c", script], &limits, group_membership, groups)
+        let run = run_bounded_in(Path::new("/bin/sh"), &["-c", script], &[], &limits, group_membership, groups)
             .expect("spawn sh");
         (run, started.elapsed())
     }
@@ -1113,7 +1126,7 @@ mod tests {
         let marker = std::env::temp_dir().join(format!("thm-quit-{}-{nanos}", std::process::id()));
         let limits = RunLimits { timeout: Duration::from_secs(5), max_stdout: 4096, max_stderr: 4096 };
         let script = format!("touch '{}'", marker.display());
-        let result = run_bounded_in(Path::new("/bin/sh"), &["-c", &script], &limits, group_membership, &GROUPS);
+        let result = run_bounded_in(Path::new("/bin/sh"), &["-c", &script], &[], &limits, group_membership, &GROUPS);
         let spawned = marker.exists();
         let _ = std::fs::remove_file(&marker);
         assert!(result.is_err(), "a run started after kill_all: {result:?}");
@@ -1121,7 +1134,7 @@ mod tests {
         assert_eq!(GROUPS.len(), 0);
         // A program that cannot exist proves the refusal happens before any
         // spawn attempt: a spawn would fail with NotFound instead.
-        let missing = run_bounded_in(Path::new("/nonexistent/thm-never"), &[], &limits, group_membership, &GROUPS);
+        let missing = run_bounded_in(Path::new("/nonexistent/thm-never"), &[], &[], &limits, group_membership, &GROUPS);
         let error = missing.expect_err("refused after kill_all");
         assert_eq!(error.kind(), io::ErrorKind::Other, "not retryable: {error}");
         assert_eq!(error.to_string(), "the app is quitting");

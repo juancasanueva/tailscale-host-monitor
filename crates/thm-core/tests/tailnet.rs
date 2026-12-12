@@ -220,6 +220,19 @@ fn cli_non_zero_exit_reports_stderr_detail_or_the_exit_code() {
     assert_eq!(silent.collect(&cli_limits(5_000)).0.error, "tailscale exited 1");
 }
 
+/// The Tailscale.app binary is both GUI and CLI; launched from Finder (no
+/// terminal) it tries to start the GUI unless `TAILSCALE_BE_CLI=1` is set:
+/// "The Tailscale GUI failed to start: … (Tailscale.CLIError error 3.)", exit 0.
+#[test]
+fn cli_is_forced_into_cli_mode() {
+    let fake = FakeCli::new(&format!(
+        "if [ \"$TAILSCALE_BE_CLI\" = 1 ]; then {STATUS_JSON}; else echo 'The Tailscale GUI failed to start'; fi"
+    ));
+    let (snapshot, _) = fake.collect(&cli_limits(5_000));
+    assert_eq!(snapshot.backend_state, "Running", "{}", snapshot.error);
+    assert!(snapshot.error.is_empty(), "{}", snapshot.error);
+}
+
 #[test]
 fn cli_invalid_json_is_an_invalid_backend_state() {
     let fake = FakeCli::new("echo '{not json'");
