@@ -7,7 +7,7 @@ hosts over one read-only SSH command. Nothing is installed on the hosts.
 
 Built in Rust with [gpui-kit](https://gpui-kit.com).
 
-> **Screenshot:** placeholder. Add `docs/screenshot.png` (Host view, privacy mode on) before publishing.
+![Tailscale Host Monitor: Host view with an embedded SSH terminal tab (privacy mode on)](docs/screenshot.png)
 
 ## Features
 
