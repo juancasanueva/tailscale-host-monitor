@@ -336,9 +336,43 @@ fn home_join(parts: &[&str]) -> Option<PathBuf> {
     Some(path)
 }
 
-/// `~/Library/Application Support/TailscaleHostMonitor/config.json`; `None` without `HOME`.
+/// `~/.config/TailscaleHostMonitor/config.json`; `None` without `HOME`.
+///
+/// Fixed under `HOME` on purpose: `$XDG_CONFIG_HOME` is not honoured because
+/// an app opened from Finder does not see shell variables, so the file would
+/// differ by how the app was launched.
 pub fn default_config_path() -> Option<PathBuf> {
+    home_join(&[".config", APP_DIR, "config.json"])
+}
+
+/// Where versions up to 1.0.1 kept the config: `~/Library/Application Support/TailscaleHostMonitor/config.json`.
+pub fn legacy_config_path() -> Option<PathBuf> {
     home_join(&["Library", "Application Support", APP_DIR, "config.json"])
+}
+
+/// Move a config from `old` to `new` when `new` does not exist yet.
+///
+/// Returns `Ok(true)` when the file was moved and `Ok(false)` when there was
+/// nothing to do (no old file, or a config already exists at `new`, which is
+/// never overwritten). The old file's directory is removed if it is left
+/// empty. Across file systems (e.g. a symlinked `~/.config`) the file is
+/// copied atomically and the old one removed only after the copy succeeded.
+pub fn migrate_legacy_config(old: &Path, new: &Path) -> io::Result<bool> {
+    if new.symlink_metadata().is_ok() || !old.is_file() {
+        return Ok(false);
+    }
+    if let Some(dir) = new.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
+    if fs::rename(old, new).is_err() {
+        let bytes = fs::read(old)?;
+        write_atomic(new, &bytes, None)?;
+        fs::remove_file(old)?;
+    }
+    if let Some(dir) = old.parent() {
+        let _ = fs::remove_dir(dir); // only succeeds when empty
+    }
+    Ok(true)
 }
 
 /// `~/Library/Caches/TailscaleHostMonitor/snapshots.json`; `None` without `HOME`.

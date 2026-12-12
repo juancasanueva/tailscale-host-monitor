@@ -111,13 +111,26 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Load config and the snapshot cache from their default paths.
+    /// Load config and the snapshot cache from their default paths, first
+    /// moving a config written by 1.0.x from `~/Library/Application Support` to
+    /// `~/.config`. If that move fails the old file stays in use (and is
+    /// saved in place) for this session, and the error is shown.
     pub fn load() -> Self {
-        let config_path = thm_core::config::default_config_path();
+        use thm_core::config::{default_config_path, legacy_config_path, migrate_legacy_config};
+        let mut config_path = default_config_path();
+        let mut migration_error = None;
+        if let (Some(new), Some(old)) = (config_path.clone(), legacy_config_path())
+            && let Err(error) = migrate_legacy_config(&old, &new)
+        {
+            migration_error = Some(format!("Could not move config.json to {}: {error}", new.display()));
+            config_path = Some(old);
+        }
         let cache_path = thm_core::config::default_cache_path();
         let config = config_path.as_deref().map(AppConfig::load).unwrap_or_default();
         let snapshots = cache_path.as_deref().map(thm_core::config::load_cache).unwrap_or_default();
-        Self::new(config, config_path, cache_path, snapshots)
+        let mut state = Self::new(config, config_path, cache_path, snapshots);
+        state.config_error = migration_error;
+        state
     }
 
     /// State from explicit parts; history is seeded from cached snapshots.

@@ -141,7 +141,10 @@ any keyboard layout works. Click the page above it to use the single-letter shor
 
 ## Configuration
 
-The config file is `~/Library/Application Support/TailscaleHostMonitor/config.json`.
+The config file is `~/.config/TailscaleHostMonitor/config.json`. Versions up to 1.0.1 kept it in
+`~/Library/Application Support/TailscaleHostMonitor/`; on first launch the app moves an existing
+file there to the new location (it never overwrites a config already in `~/.config`).
+`$XDG_CONFIG_HOME` is not used, because apps opened from Finder don't see shell variables.
 The app writes it safely (it never leaves a half-written file) and picks up changes you make
 in an editor while it's running. Press `E` to open it.
 

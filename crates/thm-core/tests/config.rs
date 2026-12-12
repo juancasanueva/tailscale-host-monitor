@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{json, Value};
 use thm_core::config::{
-    default_cache_path, default_config_path, load_cache, save_cache, AppConfig, MuteSet, TAILNET_ERROR_ID,
-    TAILNET_PSEUDO_HOST,
+    default_cache_path, default_config_path, legacy_config_path, load_cache, migrate_legacy_config, save_cache,
+    AppConfig, MuteSet, TAILNET_ERROR_ID, TAILNET_PSEUDO_HOST,
 };
 use thm_core::model::ServerSnapshot;
 
@@ -359,11 +359,56 @@ fn config_file_is_two_space_json_with_trailing_newline() {
 }
 
 #[test]
-fn default_paths_live_under_library() {
+fn config_lives_in_dot_config_and_the_cache_stays_in_library_caches() {
     if let Some(path) = default_config_path() {
+        assert!(path.ends_with(".config/TailscaleHostMonitor/config.json"), "{path:?}");
+    }
+    if let Some(path) = legacy_config_path() {
         assert!(path.ends_with("Library/Application Support/TailscaleHostMonitor/config.json"), "{path:?}");
     }
     if let Some(path) = default_cache_path() {
         assert!(path.ends_with("Library/Caches/TailscaleHostMonitor/snapshots.json"), "{path:?}");
     }
+}
+
+const OLD_CONFIG: &str = "{\"version\":1,\"monitoredHosts\":[\"nas\"],\"privacyMode\":true}\n";
+
+#[test]
+fn a_legacy_config_is_moved_to_the_new_location() {
+    let scratch = Scratch::new();
+    let old = scratch.0.join("Library/Application Support/TailscaleHostMonitor/config.json");
+    let new = scratch.0.join(".config/TailscaleHostMonitor/config.json");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, OLD_CONFIG).unwrap();
+
+    assert!(migrate_legacy_config(&old, &new).unwrap(), "reports that it moved the file");
+    assert_eq!(fs::read_to_string(&new).unwrap(), OLD_CONFIG, "contents carried over byte for byte");
+    assert!(!old.exists(), "the old file is gone");
+    let loaded = AppConfig::load(&new);
+    assert_eq!(loaded.monitored_hosts, ["nas"]);
+    assert!(loaded.privacy_mode);
+}
+
+#[test]
+fn an_existing_new_config_is_never_overwritten() {
+    let scratch = Scratch::new();
+    let old = scratch.0.join("old/config.json");
+    let new = scratch.0.join("new/config.json");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    fs::write(&old, OLD_CONFIG).unwrap();
+    fs::write(&new, "{\"monitoredHosts\":[\"kept\"]}\n").unwrap();
+
+    assert!(!migrate_legacy_config(&old, &new).unwrap(), "nothing moved");
+    assert_eq!(fs::read_to_string(&new).unwrap(), "{\"monitoredHosts\":[\"kept\"]}\n");
+    assert_eq!(fs::read_to_string(&old).unwrap(), OLD_CONFIG, "the old file is left alone");
+}
+
+#[test]
+fn without_a_legacy_config_nothing_happens() {
+    let scratch = Scratch::new();
+    let new = scratch.0.join("new/config.json");
+    assert!(!migrate_legacy_config(&scratch.0.join("missing/config.json"), &new).unwrap());
+    assert!(!new.exists());
+    assert!(!scratch.0.join("new").exists(), "no empty directory is created");
 }
