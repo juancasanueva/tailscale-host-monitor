@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use crate::app_view::AppView;
 use crate::state::{AppState, View};
-use crate::theme::{self, ChipKind, h_row};
+use crate::theme::{self, ChipKind, ControlSize as _, h_row};
 
 fn title(text: String) -> Div {
     div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(text)
@@ -44,6 +44,7 @@ fn privacy_button(state: &AppState, cx: &mut Context<AppView>) -> Button {
     let on = state.privacy();
     Button::new("tb-privacy")
         .small()
+        .control()
         .icon(if on { IconName::EyeOff } else { IconName::Eye })
         .label(if on { "Privacy on" } else { "Privacy" })
         .selected(on)
@@ -91,6 +92,7 @@ pub fn render(view: &AppView, _window: &mut Window, cx: &mut Context<AppView>) -
                 actions.push(
                     Button::new("tb-refresh")
                         .small()
+                        .control()
                         .icon(IconName::RefreshCw)
                         .label("Refresh")
                         .tooltip("Refresh this host (r)")
@@ -100,6 +102,7 @@ pub fn render(view: &AppView, _window: &mut Window, cx: &mut Context<AppView>) -
                 actions.push(
                     Button::new("tb-ssh")
                         .small()
+                        .control()
                         .icon(IconName::SquareTerminal)
                         .label("SSH")
                         .disabled(!ssh_ok)
@@ -110,6 +113,7 @@ pub fn render(view: &AppView, _window: &mut Window, cx: &mut Context<AppView>) -
                 actions.push(
                     Button::new("tb-btop")
                         .small()
+                        .control()
                         .icon(IconName::ChartPie)
                         .label("btop")
                         .disabled(!btop_ok)
@@ -130,6 +134,7 @@ pub fn render(view: &AppView, _window: &mut Window, cx: &mut Context<AppView>) -
             actions.push(
                 Button::new("tb-refresh-all")
                     .small()
+                    .control()
                     .icon(IconName::RefreshCw)
                     .label("Refresh all")
                     .tooltip("Refresh every host (R)")
@@ -146,6 +151,7 @@ pub fn render(view: &AppView, _window: &mut Window, cx: &mut Context<AppView>) -
             actions.push(
                 Button::new("tb-rescan")
                     .small()
+                    .control()
                     .icon(IconName::RefreshCw)
                     .label("Rescan tailnet")
                     .loading(state.tailnet_scanning)
@@ -160,6 +166,7 @@ pub fn render(view: &AppView, _window: &mut Window, cx: &mut Context<AppView>) -
             actions.push(
                 Button::new("tb-config")
                     .small()
+                    .control()
                     .icon(IconName::FileText)
                     .label("Open config")
                     .tooltip("Open config.json (E)")

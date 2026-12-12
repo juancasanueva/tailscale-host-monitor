@@ -28,7 +28,7 @@ use thm_core::health::{self, Level};
 use crate::app_view::AppView;
 use crate::privacy;
 use crate::state::{AppState, device_matches};
-use crate::theme::{self, ChipKind, h_row, hex};
+use crate::theme::{self, ChipKind, ControlSize as _, h_row, hex};
 
 use filter::NodeFilter;
 
@@ -167,11 +167,15 @@ impl NodesView {
         let input = Input::new(&self.search)
             .prefix(Icon::new(IconName::Search).text_color(theme::TX3))
             .suffix(theme::kbd("/"))
-            // Medium is 2 rem = 26 px at the shell's 13 px rem; large gives
-            // the artboard's 13 px text at ~36 px (artboard: 32 px).
+            // Large gives the artboard's 13 px text; its 2.75 rem height
+            // (~36 px at the shell's 13 px rem) is pinned to `.search`'s 32 px
+            // below.
             .large()
             .cleanable(true)
             .aria_label("Search nodes by hostname, DNS name, IP, OS or tag");
+        // `Input::h` is the multi-line editor height; the frame height is the
+        // `Styled` one, which the input applies after its size variant.
+        let input = Styled::h(input, px(theme::SEARCH_H)).py_0();
         let mut seg =
             h_row().flex_none().gap(px(2.)).p(px(2.)).rounded(px(7.)).bg(theme::S1).border_1().border_color(theme::BD);
         for (i, f) in NodeFilter::ALL.into_iter().enumerate() {
@@ -179,6 +183,7 @@ impl NodesView {
             let count = if loading { "–".to_owned() } else { filter::count_for(counts, f).to_string() };
             let button = Button::new(("node-filter", i))
                 .small()
+                .segment_control()
                 .label(f.label())
                 .selected(on)
                 .tooltip(filter_tooltip(f))
@@ -440,6 +445,7 @@ fn empty_results(filter: NodeFilter, query: &str, cx: &mut Context<AppView>) -> 
         .child(
             Button::new("node-clear")
                 .small()
+                .control()
                 .label("Clear search and filter")
                 .on_click(cx.listener(|this, _, window, cx| this.views.nodes.clear(window, cx))),
         )
@@ -487,6 +493,7 @@ fn no_devices_panel(state: &AppState, cx: &mut Context<AppView>) -> Div {
         .child(
             Button::new("node-empty-rescan")
                 .small()
+                .control()
                 .icon(IconName::RefreshCw)
                 .label("Rescan tailnet")
                 .loading(state.tailnet_scanning)
@@ -524,6 +531,7 @@ fn error_banner(state: &AppState, has_devices: bool, cx: &mut Context<AppView>) 
         .child(
             Button::new("node-error-rescan")
                 .small()
+                .control()
                 .icon(IconName::RefreshCw)
                 .label("Rescan")
                 .loading(state.tailnet_scanning)
@@ -573,6 +581,7 @@ fn stale_section(state: &AppState, stale: &[String], cx: &mut Context<AppView>) 
                 .child(
                     Button::new(("node-stale-remove", i))
                         .small()
+                        .control_sm()
                         .label("Remove")
                         .custom(
                             ButtonCustomVariant::new(cx)

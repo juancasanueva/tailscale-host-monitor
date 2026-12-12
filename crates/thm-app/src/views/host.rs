@@ -28,7 +28,7 @@ use thm_core::{HostMetrics, ServerSnapshot, TailnetConnectionType, TailnetDevice
 use crate::app_view::AppView;
 use crate::format;
 use crate::state::{AppState, View};
-use crate::theme::{self, ChipKind, h_row};
+use crate::theme::{self, ChipKind, ControlSize as _, h_row};
 use crate::views::panel;
 
 use model::Mode;
@@ -295,6 +295,7 @@ fn no_host(state: &AppState, cx: &mut Context<AppView>) -> Div {
         h_row().child(
             Button::new("host-open-nodes")
                 .small()
+                .control()
                 .label("Choose nodes to monitor")
                 .on_click(cx.listener(|this, _, _, cx| this.set_view(View::Nodes, cx))),
         ),
@@ -342,7 +343,7 @@ fn stale_panel(c: &Cockpit, cx: &mut Context<AppView>) -> Div {
         h_row()
             .gap(px(8.))
             .pl(px(32.))
-            .child(Button::new("host-remove").small().danger().label("Remove from monitored").on_click(
+            .child(Button::new("host-remove").small().control().danger().label("Remove from monitored").on_click(
                 cx.listener(move |this, _, window, cx| {
                     this.remove_target(&t1, cx);
                     this.announce(format!("Removed {t2} from monitored targets"), window, cx);
@@ -351,6 +352,7 @@ fn stale_panel(c: &Cockpit, cx: &mut Context<AppView>) -> Div {
             .child(
                 Button::new("host-nodes")
                     .small()
+                    .control()
                     .label("Open Nodes")
                     .on_click(cx.listener(|this, _, _, cx| this.set_view(View::Nodes, cx))),
             ),
@@ -375,6 +377,7 @@ fn awaiting_panel(c: &Cockpit, cx: &mut Context<AppView>) -> Div {
         h_row().pl(px(32.)).child(
             Button::new("host-rescan")
                 .small()
+                .control()
                 .icon(IconName::RefreshCw)
                 .label("Rescan tailnet")
                 .loading(c.state.tailnet_scanning)
@@ -442,6 +445,7 @@ fn pending_panel(c: &Cockpit, cx: &mut Context<AppView>) -> Div {
         h_row().pl(px(32.)).child(
             Button::new("host-fetch-now")
                 .small()
+                .control()
                 .icon(IconName::RefreshCw)
                 .label("Fetch now")
                 .loading(busy)
@@ -483,6 +487,7 @@ fn ssh_error_panel(c: &Cockpit, cx: &mut Context<AppView>) -> Div {
         h_row().pl(px(32.)).child(
             Button::new("host-retry")
                 .small()
+                .control()
                 .icon(IconName::RefreshCw)
                 .label("Retry")
                 .loading(c.state.in_flight.as_deref() == Some(c.target))
@@ -513,8 +518,10 @@ fn note(level: Level, strong: &str, text: String) -> Div {
 fn host_mute_button(c: &Cockpit, cx: &mut Context<AppView>) -> Button {
     let muted = c.host_muted();
     let (target, name) = (c.target.to_owned(), c.name.clone());
+    // Artboard `.btn.sm` ("Unmute host" on a muted host's alert strip).
     Button::new("host-mute")
-        .xsmall()
+        .small()
+        .control_sm()
         .when(!muted, |b| b.ghost())
         .icon(IconName::Bell)
         .label(if muted { "Unmute host" } else { "Mute host" })

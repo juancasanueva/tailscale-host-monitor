@@ -43,7 +43,7 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 | T7 | S6 S3e S3f | worker | done | b45c797 |
 | T8 | S6 S3e | worker | done | 500fb71 |
 | T9 | S6 S3e S3g S3h | worker | done | e8cfb07 |
-| T11 | S6 | worker | in progress | |
+| T11 | S6 | worker | done | see L30 |
 | T10 | S2 S4 | worker | done | 78ec5cc |
 
 - TD — Three design directions in `design/tailscale-host-monitor/` (gentle-design); the chosen artboard drives T5–T9.
@@ -95,3 +95,4 @@ Branch `feat/app-v1`. Workspace: `crates/thm-core` (pure logic, tested) and `cra
 - **L27** (evidence): fresh independent verifier at f658f9b (source 7c096d9): S3b, S3f, S3i met — 285 tests, runner ×3 (test + lib), clippy clean; 70 s live run against the real hosts: fds flat 40–42, ≤1 ssh child, Cmd-Q left nothing; fake hanging ssh gone 0.055 s after Cmd-Q; static review of 696e531..7c096d9 found no deadlock, stuck flag, stale overwrite or reaped-pgid signal. Suggestions only (descendant holder after reap at quit; kill under lock). Added its regression test (removed in-flight host). Unverifiable with tooling: Dock quit.
 - **L28** (evidence): verifier on c8e1001 (test-only): S3i met, 286 tests, clippy clean. Added its A2 assertions (sweep not completed, last_all_hosts unset); parent ran the mutation it could not: disabling the unmonitored guard in store_snapshot makes the test fail at state.rs:672, restored → passes.
 - **L29** (user, verbatim): "Controls are about 24 px tall instead of 28." → T11 on branch fix/control-heights.
+- **L30** (evidence): T11: ControlSize helpers (28 / 24 / 24 segment / 28×28 icon, search 32) at every Button; measured in the debug build vs the artboard: toolbar 19→28, sm/mute/seg 19→24, Fleet icons 26→28×28, search 36→32. 287 tests, clippy clean. Remaining: button label 11.4 px vs 12.5 px, icon gap 3 vs 6 px.

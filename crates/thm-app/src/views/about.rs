@@ -18,7 +18,7 @@ use thm_core::health::Level;
 use crate::app_view::AppView;
 use crate::keys::SHORTCUT_HELP;
 use crate::state::{AppState, View};
-use crate::theme::{self, ChipKind, h_row};
+use crate::theme::{self, ChipKind, ControlSize as _, h_row};
 use crate::views::panel;
 use crate::{format, privacy};
 
@@ -332,6 +332,7 @@ fn app_card(state: &AppState, cx: &mut Context<AppView>) -> Div {
                             .child(
                                 Button::new("about-open-config")
                                     .small()
+                                    .control_sm()
                                     .icon(IconName::FileText)
                                     .label("Open config.json")
                                     .tooltip("Open config.json in your default editor (E)")
@@ -411,7 +412,8 @@ fn status_panel(state: &AppState, cx: &mut Context<AppView>) -> Div {
     let fleet_sub = if counts.total == 0 {
         h_row().mt(px(4.)).child(
             Button::new("about-to-nodes")
-                .xsmall()
+                .small()
+                .control_sm()
                 .icon(IconName::ArrowRight)
                 .label("Choose machines in Nodes")
                 .on_click(cx.listener(|this, _, _, cx| this.set_view(View::Nodes, cx))),
@@ -473,6 +475,7 @@ fn cadence_row(kind: Cadence, cfg: &AppConfig, cx: &mut Context<AppView>) -> Div
         seg = seg.child(
             Button::new((kind.id(), secs))
                 .small()
+                .segment_control()
                 .ghost()
                 .label(preset_label(secs))
                 .selected(on)

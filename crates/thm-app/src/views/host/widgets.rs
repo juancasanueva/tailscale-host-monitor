@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use thm_core::health::Level;
 
-use crate::theme::{self, h_row};
+use crate::theme::{self, ControlSize as _, h_row};
 
 /// Monospace family used for numbers, names and paths (artboard `--mono`).
 pub const MONO: &str = "Menlo";
@@ -235,6 +235,7 @@ pub fn mute_toggle(id: impl Into<ElementId>, muted: bool, cx: &App) -> Button {
     };
     Button::new(id)
         .small()
+        .control_sm()
         .custom(variant)
         .selected(muted)
         .text_size(px(10.5))
@@ -264,6 +265,7 @@ pub fn pill(id: impl Into<ElementId>, label: &str, count: usize, active: bool, c
     };
     Button::new(id)
         .small()
+        .control_sm()
         .custom(variant)
         .selected(active)
         .rounded(px(12.))

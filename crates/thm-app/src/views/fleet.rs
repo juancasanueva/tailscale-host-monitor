@@ -24,7 +24,7 @@ use thm_core::health::{self, Level};
 
 use crate::app_view::AppView;
 use crate::state::{AppState, View};
-use crate::theme::{self, ChipKind, h_row};
+use crate::theme::{self, ChipKind, ControlSize as _, h_row};
 
 use rows::{FleetRow, Metric, SortMode, Totals};
 
@@ -112,6 +112,7 @@ fn summary_bar(totals: &Totals, sort: SortMode, cx: &mut Context<AppView>) -> Di
         .gap(px(2.))
         .children(SortMode::ALL.iter().enumerate().map(|(i, mode)| {
             Button::new(("fleet-sort", i))
+                .segment_control()
                 .label(mode.label())
                 .selected(sort == *mode)
                 .tooltip(sort_tooltip(*mode))
@@ -188,6 +189,7 @@ fn empty_state(cx: &mut Context<AppView>) -> Div {
         .child(
             Button::new("fleet-choose-nodes")
                 .small()
+                .control()
                 .label("Choose nodes to monitor")
                 .on_click(cx.listener(|this, _, _, cx| this.set_view(View::Nodes, cx))),
         )
@@ -344,9 +346,9 @@ fn workload_cell(row: &FleetRow) -> Div {
         .child(caption(note).text_color(note_color))
 }
 
-/// Artboard `.ib`: borderless icon button (gpui-kit medium = 32 px, 16 px icon).
+/// Artboard `.ib`: borderless 28×28 icon button (gpui-kit medium, 16 px icon).
 fn icon_button(id: (&'static str, usize), icon: impl Into<Icon>, tooltip: &'static str) -> Button {
-    Button::new(id).ghost().icon(icon.into()).tooltip(tooltip)
+    Button::new(id).ghost().icon_control().icon(icon.into()).tooltip(tooltip)
 }
 
 fn actions_cell(row: &FleetRow, count: usize, reorder: bool, cx: &mut Context<AppView>) -> Div {

@@ -7,6 +7,7 @@
 //! with a text label.
 
 use gpui_kit::component::Theme;
+use gpui_kit::component::button::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use thm_core::health::Level;
@@ -107,6 +108,43 @@ pub const BAR_H: f32 = 52.;
 pub const TEXT: f32 = 13.;
 /// Caption text size (`.sub`, `.subt`, `.meta`).
 pub const TEXT_SMALL: f32 = 11.5;
+/// `.btn` and `.ib` height.
+pub const CONTROL_H: f32 = 28.;
+/// `.btn.sm`, `.pill`, `.mute` and `.seg button` height.
+pub const CONTROL_SM_H: f32 = 24.;
+/// `.search` field height (Nodes).
+pub const SEARCH_H: f32 = 32.;
+
+/// Artboard control boxes in absolute pixels.
+///
+/// gpui-kit sizes buttons in rem, and the shell's rem is the 13 px body
+/// text ([`TEXT`]), so `.small()` is 1.5 rem ≈ 19.5 px and medium 2 rem =
+/// 26 px. `Button` applies the caller's style last, so these explicit
+/// heights and paddings win over the size variant (which still picks the
+/// text and icon size).
+pub trait ControlSize: Styled + Sized {
+    /// `.btn`: 28 px tall, `0 11px` padding.
+    fn control(self) -> Self {
+        self.h(px(CONTROL_H)).px(px(11.))
+    }
+
+    /// `.btn.sm`, `.pill`, `.mute`: 24 px tall, `0 9px` padding.
+    fn control_sm(self) -> Self {
+        self.h(px(CONTROL_SM_H)).px(px(9.))
+    }
+
+    /// `.seg button`: 24 px tall, `0 10px` padding.
+    fn segment_control(self) -> Self {
+        self.h(px(CONTROL_SM_H)).px(px(10.))
+    }
+
+    /// `.ib` icon button: 28×28.
+    fn icon_control(self) -> Self {
+        self.size(px(CONTROL_H))
+    }
+}
+
+impl ControlSize for Button {}
 
 /// Override gpui-kit's dark theme with the artboard palette. Call after
 /// `Theme::change(ThemeMode::Dark, ..)` (a mode change reloads colours).
@@ -424,9 +462,30 @@ pub fn h_row() -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{FAIL, hex, status_color, status_label};
-    use gpui_kit::{Hsla, rgb};
+    use super::{ControlSize as _, FAIL, hex, status_color, status_label};
+    use gpui_kit::component::button::Button;
+    use gpui_kit::{Hsla, Length, Styled as _, px, rgb};
     use thm_core::health::Level;
+
+    /// (height, width, left padding, right padding) the caller's style sets.
+    fn box_of(mut button: Button) -> (Option<Length>, Option<Length>, Option<f32>, Option<f32>) {
+        let style = button.style();
+        let pad = |p: Option<gpui_kit::DefiniteLength>| p.map(|p| f32::from(p.to_pixels(px(16.).into(), px(16.))));
+        (style.size.height, style.size.width, pad(style.padding.left), pad(style.padding.right))
+    }
+
+    #[test]
+    fn control_helpers_match_artboard_control_boxes() {
+        let h = |v: f32| Some(Length::from(px(v)));
+        // `.btn`: 28 px tall, 0 11px padding.
+        assert_eq!(box_of(Button::new("a").control()), (h(28.), None, Some(11.), Some(11.)));
+        // `.btn.sm` / `.pill` / `.mute`: 24 px tall, 0 9px padding.
+        assert_eq!(box_of(Button::new("b").control_sm()), (h(24.), None, Some(9.), Some(9.)));
+        // `.seg button`: 24 px tall, 0 10px padding.
+        assert_eq!(box_of(Button::new("c").segment_control()), (h(24.), None, Some(10.), Some(10.)));
+        // `.ib`: 28×28 square, no padding override.
+        assert_eq!(box_of(Button::new("d").icon_control()), (h(28.), h(28.), None, None));
+    }
 
     fn close(a: Hsla, b: Hsla) -> bool {
         (a.h - b.h).abs() < 1e-4 && (a.s - b.s).abs() < 1e-4 && (a.l - b.l).abs() < 1e-4 && (a.a - b.a).abs() < 1e-4
