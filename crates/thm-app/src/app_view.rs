@@ -13,7 +13,7 @@ use crate::keys::{self, Command};
 use crate::scheduler::{is_due, SaveState};
 use crate::state::{AppState, View};
 use crate::system;
-use crate::terminal_pane::{self, Kind, TerminalPane};
+use crate::terminal_pane::{self, FocusAfterClose, Kind, TerminalPane};
 use crate::theme;
 use crate::views::Views;
 use crate::{sidebar, toolbar};
@@ -165,13 +165,19 @@ impl AppView {
         }
     }
 
-    /// Close terminal tab `ix` (kills its session); closing the last one
-    /// hides the pane and gives focus back to the shell.
+    /// Close terminal tab `ix` (kills its session). Focus follows
+    /// [`terminal_pane::focus_after_close`]: closing the last tab hides the
+    /// pane and gives focus back to the shell when it was in the pane (or
+    /// nowhere, as when the closed session's element just vanished).
     pub fn close_terminal_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let had_focus = self.terminals.has_focus(window, cx) || window.focused(cx).is_none();
-        if self.terminals.close(ix, window, cx) && had_focus {
+        if self.terminals.close(ix, window, cx) == FocusAfterClose::Shell {
             self.focus_shell(window, cx);
         }
+        // `notify` wakes the frame source only when the window was clean
+        // (gpui-pre window.rs:185-188); `on_next_frame` always wakes it
+        // (window.rs:3302-3307), so the strip and pane repaint right away.
+        let this = cx.entity_id();
+        window.on_next_frame(move |_, cx| cx.notify(this));
     }
 
     /// Toggle privacy mode (persisted as `privacyMode`).
@@ -383,9 +389,12 @@ impl Render for AppView {
                 .with_state(&self.split)
                 .child(resizable_panel().size_range(px(MIN_PANEL_H)..Pixels::MAX).child(content))
                 .child(
+                    // Fixed: only a divider drag resizes the pane; a container
+                    // change (or free space) goes to the content above.
                     resizable_panel()
                         .size(px(TERMINAL_PANE_H))
                         .size_range(px(MIN_PANEL_H)..Pixels::MAX)
+                        .fixed()
                         .child(pane),
                 )
                 .into_any_element(),

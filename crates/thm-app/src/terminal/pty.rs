@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use portable_pty::{ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, ChildKiller, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 
 use crate::system::valid_ssh_host;
 
@@ -113,10 +113,14 @@ impl Inbox {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Queue program output; dropped once the session is gone (nobody reads it).
     fn push(&self, bytes: &[u8]) {
         let mut p = self.lock();
         while p.data.len() >= MAX_PENDING && !p.released {
             p = self.room.wait(p).unwrap_or_else(PoisonError::into_inner);
+        }
+        if p.released {
+            return;
         }
         p.data.extend(bytes);
         p.wake();
@@ -181,6 +185,37 @@ fn unregister(id: u64) {
     live().retain(|(live_id, _)| *live_id != id);
 }
 
+type ChildBox = Box<dyn Child + Send + Sync>;
+
+/// Wait for `child` on the waiter thread and return how it ended.
+///
+/// It polls `try_wait` with the registry lock held, so reaping the child and
+/// removing its registry entry are one step: [`kill_all`] can never signal a
+/// reaped (and possibly reused) PID. A blocking `wait()` would reap inside
+/// the call, before the entry could be removed. When asked to `kill`, it
+/// leaves the registry first, then hangs up (SIGHUP, then SIGKILL if the
+/// child lingers) and reaps; only this thread signals the PID from then on.
+fn wait_for(mut child: ChildBox, id: u64, kill: &AtomicBool) -> Option<ExitStatus> {
+    loop {
+        if kill.load(Ordering::Relaxed) {
+            unregister(id);
+            let _ = child.kill();
+            return child.wait().ok();
+        }
+        {
+            let mut live = live();
+            match child.try_wait() {
+                Ok(None) => {}
+                done => {
+                    live.retain(|(live_id, _)| *live_id != id);
+                    return done.ok().flatten();
+                }
+            }
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
+}
+
 /// Hang up every terminal session's `ssh` (app quit). Only sends SIGHUP, so
 /// it never blocks.
 pub fn kill_all() {
@@ -219,7 +254,7 @@ impl Pty {
             .map_err(|e| format!("Could not open a terminal: {e}"))?;
         let mut reader = pair.master.try_clone_reader().map_err(|e| format!("Could not read the terminal: {e}"))?;
         let mut writer = pair.master.take_writer().map_err(|e| format!("Could not write the terminal: {e}"))?;
-        let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start ssh: {e}"))?;
+        let child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start ssh: {e}"))?;
         // Only the child keeps the slave open, so its exit ends the reader.
         drop(pair.slave);
         let id = register(child.clone_killer());
@@ -229,31 +264,22 @@ impl Pty {
         let (input, keys) = mpsc::channel::<Vec<u8>>();
         let pty = Self { master: pair.master, input, inbox: inbox.clone(), kill: kill.clone() };
 
-        let waiter_inbox = inbox.clone();
+        // The waiter takes the child from this slot; if it cannot start,
+        // the child is still here to be killed and reaped.
+        let slot = Arc::new(Mutex::new(Some(child)));
+        let (waiter_slot, waiter_inbox) = (slot.clone(), inbox.clone());
         let waited = thread("thm-pty-wait", move || {
-            let status = loop {
-                if kill.load(Ordering::Relaxed) {
-                    // SIGHUP, then SIGKILL if it lingers; then reap.
-                    let _ = child.kill();
-                    break child.wait().ok();
-                }
-                match child.try_wait() {
-                    Ok(Some(status)) => break Some(status),
-                    Ok(None) => std::thread::sleep(WAIT_POLL),
-                    Err(_) => break None,
-                }
-            };
-            unregister(id);
+            let child = waiter_slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let status = child.and_then(|child| wait_for(child, id, &kill));
             waiter_inbox.set_exit(status.as_ref().map(Exit::from_status).unwrap_or_default());
         });
         if let Err(error) = waited {
-            // No waiter owns the child: hang it up now.
-            let killer = {
-                let mut live = live();
-                live.iter().position(|(i, _)| *i == id).map(|ix| live.remove(ix).1)
-            };
-            if let Some(mut killer) = killer {
-                let _ = killer.kill();
+            // No waiter: kill and reap here (blocks at most for the SIGHUP
+            // grace period), so neither a running ssh nor a zombie remains.
+            if let Some(mut child) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                unregister(id);
+                let _ = child.kill();
+                let _ = child.wait();
             }
             return Err(error);
         }
@@ -363,6 +389,16 @@ mod tests {
     }
 
     #[test]
+    fn a_released_inbox_discards_output() {
+        let inbox = Inbox::default();
+        inbox.push(b"kept");
+        inbox.release();
+        inbox.push(&vec![b'x'; MAX_PENDING * 2]);
+        assert_eq!(poll_now(&inbox, 64), Poll::Ready(Output { bytes: b"kept".to_vec(), exit: None }));
+        assert_eq!(poll_now(&inbox, 64), Poll::Pending);
+    }
+
+    #[test]
     fn the_last_batch_carries_the_exit() {
         let inbox = Inbox::default();
         inbox.push(b"bye");
@@ -384,6 +420,57 @@ mod tests {
         fn clone_killer(&self) -> Killer {
             Box::new(self.clone())
         }
+    }
+
+    /// A child that checks the registry rules while it is waited for.
+    #[derive(Debug)]
+    struct FakeChild {
+        id: u64,
+        polls: u32,
+    }
+
+    impl ChildKiller for FakeChild {
+        fn kill(&mut self) -> std::io::Result<()> {
+            assert!(!live().iter().any(|(id, _)| *id == self.id), "signalled while kill_all could still reach it");
+            Ok(())
+        }
+
+        fn clone_killer(&self) -> Killer {
+            Box::new(FakeKiller::default())
+        }
+    }
+
+    impl Child for FakeChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+            // The registry lock must be held while the child may be reaped.
+            assert!(LIVE.try_lock().is_err(), "reaped without the registry lock");
+            self.polls += 1;
+            Ok((self.polls >= 2).then(|| ExitStatus::with_exit_code(3)))
+        }
+
+        fn wait(&mut self) -> std::io::Result<ExitStatus> {
+            Ok(ExitStatus::with_exit_code(9))
+        }
+
+        fn process_id(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    #[test]
+    fn reaping_and_unregistering_are_one_step() {
+        let id = register(Box::new(FakeKiller::default()));
+        let status = wait_for(Box::new(FakeChild { id, polls: 0 }), id, &AtomicBool::new(false));
+        assert_eq!(status.map(|s| s.exit_code()), Some(3));
+        assert!(!live().iter().any(|(live_id, _)| *live_id == id));
+    }
+
+    #[test]
+    fn a_killed_child_leaves_the_registry_before_it_is_signalled() {
+        let id = register(Box::new(FakeKiller::default()));
+        let status = wait_for(Box::new(FakeChild { id, polls: 0 }), id, &AtomicBool::new(true));
+        assert_eq!(status.map(|s| s.exit_code()), Some(9));
+        assert!(!live().iter().any(|(live_id, _)| *live_id == id));
     }
 
     #[test]

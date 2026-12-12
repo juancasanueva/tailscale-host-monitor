@@ -113,8 +113,14 @@ pub const SHORTCUT_HELP: &[(&str, &str)] = &[
     ("⌘W", "Close the focused terminal tab"),
 ];
 
-/// Cmd chords stay with the app everywhere; other keys never fire while a
-/// terminal has focus.
+/// The context a KEYMAP binding gets. Cmd chords stay with the app in a
+/// focused terminal; other keys never fire there. `in_input` lets a binding
+/// also fire while a text input has focus:
+///
+/// | | in inputs | not in inputs |
+/// |---|---|---|
+/// | Cmd chord | `AppView` | `AppView && !Input` |
+/// | other key | `AppView && !Terminal` | `AppView && !Input && !Terminal` |
 fn context_for(key: &str, in_input: bool) -> &'static str {
     let cmd = key.starts_with("cmd-") || key.contains("-cmd-");
     match (cmd, in_input) {
@@ -248,8 +254,9 @@ mod tests {
         assert_eq!(resolve("cmd-r", &input), ["thm::RefreshSelected"]);
     }
 
-    /// Resolve `key` against one extra binding with the context `binding`
-    /// gives a KEYMAP entry.
+    /// Action names `key` resolves to with the given context stack when it is
+    /// the only binding, under the context [`context_for`] gives a KEYMAP
+    /// entry with this `in_input` flag.
     fn resolve_extra(key: &'static str, in_input: bool, stack: &[&str]) -> Vec<&'static str> {
         let keymap = Keymap::new(vec![KeyBinding::new(key, NextView, Some(context_for(key, in_input)))]);
         let stack: Vec<KeyContext> = stack.iter().map(|c| KeyContext::parse(c).expect("context")).collect();

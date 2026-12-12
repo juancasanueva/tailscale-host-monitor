@@ -51,7 +51,6 @@ pub enum TerminalEvent {
 /// One terminal tab's session. Dropping it kills `ssh`.
 pub struct TerminalSession {
     host: String,
-    command: Option<String>,
     focus: FocusHandle,
     emu: Emulator,
     pty: pty::Pty,
@@ -106,7 +105,6 @@ impl TerminalSession {
             });
             Self {
                 host: host.to_owned(),
-                command: command.map(str::to_owned),
                 focus: cx.focus_handle(),
                 emu,
                 pty,
@@ -126,11 +124,6 @@ impl TerminalSession {
 
     pub fn host(&self) -> &str {
         &self.host
-    }
-
-    /// The remote command (`None` for an interactive login).
-    pub fn command(&self) -> Option<&str> {
-        self.command.as_deref()
     }
 
     pub fn has_exited(&self) -> bool {

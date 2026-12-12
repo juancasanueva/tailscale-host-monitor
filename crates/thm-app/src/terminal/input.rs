@@ -154,8 +154,9 @@ mod tests {
     use super::*;
     use gpui_kit::Modifiers;
 
-    /// A keystroke as the platform reports it: `mods` is a `-`-joined list
-    /// of `ctrl`, `alt`, `shift`, `cmd`.
+    /// A keystroke with exactly these fields (see [`mac_ctrl`] for the shape
+    /// macOS gives Ctrl chords): `mods` is a `-`-joined list of `ctrl`,
+    /// `alt`, `shift` and `cmd`.
     fn ks(mods: &str, key: &str, key_char: Option<&str>) -> Keystroke {
         let has = |m: &str| mods.split('-').any(|x| x == m);
         let modifiers = Modifiers {
