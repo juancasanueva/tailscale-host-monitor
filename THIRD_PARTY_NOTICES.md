@@ -41,6 +41,20 @@ The user interface is built with [gpui-kit](https://github.com/longbridge/gpui-k
 [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0) and are linked
 into the `thm-app` binary from crates.io without modification.
 
+## gpui-cn terminal
+
+Parts of the embedded terminal (`crates/thm-app/src/terminal*`: the gpui key-name to
+libghostty key table and the rule that Cmd chords stay with the app, the render-state
+row/cell walk, and the input-method handler) are adapted from the terminal in
+[gpui-cn](https://github.com/prabirshrestha/gpui-cn) 0.9.0, licensed under the
+[Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+gpui-cn notes that this code is derived from Herdr (Apache-2.0). The adapted files carry
+a notice saying so; they were rewritten for gpui-kit 0.13 and reduced to what this app
+needs.
+
+Terminal emulation uses libghostty-vt from [Ghostty](https://ghostty.org) (MIT) through
+the `ghostty-vt` crate, which links the official prebuilt library.
+
 ## Other Rust crates
 
 The other dependencies are crates from crates.io, each under its own license (mostly
