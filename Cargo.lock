@@ -4942,7 +4942,7 @@ dependencies = [
 
 [[package]]
 name = "thm-app"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "ghostty-vt",
  "gpui",
@@ -4954,7 +4954,7 @@ dependencies = [
 
 [[package]]
 name = "thm-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -4963,7 +4963,7 @@ dependencies = [
 
 [[package]]
 name = "thm-ui"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "gpui",
  "unicode-segmentation",
