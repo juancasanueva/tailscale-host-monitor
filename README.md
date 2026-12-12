@@ -1,4 +1,4 @@
-# Tailscale Host Monitor
+<h1><img src="docs/icon.png" alt="Tailscale Host Monitor icon" width="128" height="128" align="middle"> Tailscale Host Monitor</h1>
 
 A native macOS app for watching the machines on your [Tailscale](https://tailscale.com) tailnet.
 It is a normal app with a window and a Dock icon, not a menu-bar panel.
