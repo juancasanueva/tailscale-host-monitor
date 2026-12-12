@@ -5,11 +5,9 @@
 
 use std::time::SystemTime;
 
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use thm_ui::{Icon, IconName, ScrollableElement as _, Tooltip, truncated};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use thm_core::health::Level;
 
 use crate::app_view::AppView;
@@ -117,13 +115,13 @@ fn host_row(state: &AppState, index: usize, target: &str, cx: &mut Context<AppVi
                 .flex_col()
                 .flex_1()
                 .min_w_0()
-                .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+                .child(div().font_weight(FontWeight::SEMIBOLD).overflow_hidden().child(truncated(name)))
                 .child(
                     div()
                         .text_size(px(theme::TEXT_SMALL))
                         .text_color(if selected { theme::SEL_SUB } else { theme::TX3 })
-                        .truncate()
-                        .child(host_detail(state, target)),
+                        .overflow_hidden()
+                        .child(truncated(host_detail(state, target))),
                 ),
         )
         .children(trailing)
@@ -138,7 +136,7 @@ fn nav_row(state: &AppState, view: View, icon: IconName, trailing: Option<Div>, 
     let selected = state.view == view;
     row(("side-view", view as usize), selected, 34.)
         .child(Icon::new(icon).size(px(15.)).text_color(if selected { theme::TX } else { theme::TX2 }))
-        .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(view.label()))
+        .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).overflow_hidden().child(truncated(view.label())))
         .children(trailing)
         .on_click(cx.listener(move |this, _, window, cx| {
             this.set_view(view, cx);
@@ -170,7 +168,7 @@ fn footer(state: &AppState) -> Div {
     let monitored = state.monitored().len();
     let nodes = state.devices().len();
     let scanned = if !state.tailnet_error.is_empty() {
-        div().text_color(theme::FAIL).truncate().child(format!("Tailnet error: {}", state.tailnet_error))
+        div().text_color(theme::FAIL).overflow_hidden().child(truncated(format!("Tailnet error: {}", state.tailnet_error)))
     } else {
         let text = match state.tailnet_scanned_at {
             Some(at) => format!("Tailnet scanned {}", format::ago(at, SystemTime::now())),
@@ -202,7 +200,7 @@ fn footer(state: &AppState) -> Div {
                 )
                 .child(format!("· {nodes} tailnet nodes")),
         )
-        .child(div().font_family("Menlo").truncate().child(state.display_tailnet_name()))
+        .child(div().font_family("Menlo").overflow_hidden().child(truncated(state.display_tailnet_name())))
         .child(scanned)
         .child(format!(
             "Host every {} · sweep every {}",

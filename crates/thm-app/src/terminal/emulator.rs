@@ -277,7 +277,7 @@ fn read_cell(cell: &CellIteration<'_>, col: u16, wide: bool, fg: Rgb, bg: Rgb) -
 mod tests {
     use super::*;
     use crate::terminal::input::{Route, route};
-    use gpui_kit::Keystroke;
+    use gpui::Keystroke;
 
     const FG: Rgb = Rgb { r: 0xe8, g: 0xeb, b: 0xf1 };
     const BG: Rgb = Rgb { r: 0x11, g: 0x13, b: 0x18 };
@@ -358,11 +358,11 @@ mod tests {
         emu.encode_key(&input, false)
     }
 
-    /// The keystroke gpui-pre-macos 0.3.16 builds for Ctrl+`key`:
-    /// `key_char` stays `None` while Control is held (events.rs:464).
+    /// The keystroke gpui 0.2.2 builds on macOS for Ctrl+`key`: `key_char`
+    /// stays `None` while Control is held (`platform/mac/events.rs:417`).
     fn ctrl(key: &str) -> Keystroke {
         Keystroke {
-            modifiers: gpui_kit::Modifiers { control: true, ..gpui_kit::Modifiers::default() },
+            modifiers: gpui::Modifiers { control: true, ..gpui::Modifiers::default() },
             key: key.into(),
             key_char: None,
         }

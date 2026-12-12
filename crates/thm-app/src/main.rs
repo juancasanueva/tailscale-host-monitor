@@ -1,9 +1,6 @@
 //! Tailscale Host Monitor — a regular macOS window app (Dock icon, app menu),
 //! not a menu bar extra.
 
-// Lets GPUI derive/macro output (`gpui::…` paths) resolve through the Kit.
-extern crate gpui_kit as gpui;
-
 mod app_view;
 mod format;
 mod keys;
@@ -19,27 +16,29 @@ mod theme;
 mod toolbar;
 mod views;
 
-use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::*;
+use gpui::*;
 
 use crate::app_view::AppView;
 
 pub const APP_NAME: &str = "Tailscale Host Monitor";
 
-gpui_kit::actions!(thm, [Quit, Hide, HideOthers, ShowAll, Minimize]);
+actions!(thm, [Quit, Hide, HideOthers, ShowAll, Minimize]);
 
 fn set_app_menus(cx: &mut App) {
-    cx.set_menus([
-        Menu::new(APP_NAME).items([
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action(format!("Hide {APP_NAME}"), Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
-            MenuItem::separator(),
-            MenuItem::action(format!("Quit {APP_NAME}"), Quit),
-        ]),
-        Menu::new("Window").items([MenuItem::action("Minimize", Minimize)]),
+    cx.set_menus(vec![
+        Menu {
+            name: APP_NAME.into(),
+            items: vec![
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action(format!("Hide {APP_NAME}"), Hide),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
+                MenuItem::separator(),
+                MenuItem::action(format!("Quit {APP_NAME}"), Quit),
+            ],
+        },
+        Menu { name: "Window".into(), items: vec![MenuItem::action("Minimize", Minimize)] },
     ]);
 }
 
@@ -56,9 +55,8 @@ fn kill_children() {
 }
 
 fn main() {
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
-        gpui_kit::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
+    Application::new().with_assets(thm_ui::Assets).run(|cx: &mut App| {
+        thm_ui::init(cx);
         theme::apply(cx);
 
         cx.on_action(|_: &Quit, cx: &mut App| quit(cx));
@@ -88,7 +86,7 @@ fn main() {
         .detach();
 
         // A single-window app: closing the window quits.
-        cx.on_window_closed(|cx, _| {
+        cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 quit(cx);
             }
@@ -96,21 +94,25 @@ fn main() {
         .detach();
 
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx)),
+            window_bounds: Some(WindowBounds::centered(size(px(1280.), px(820.)), cx)),
             window_min_size: Some(size(px(960.), px(640.))),
             // Transparent title bar: the sidebar header and toolbar draw the
-            // chrome (artboard 01) and move the window themselves.
+            // chrome (artboard 01). AppKit still drags the window from the
+            // native titlebar strip at the top of both (see
+            // `AppView::drag_region`).
             titlebar: Some(TitlebarOptions {
                 title: Some(APP_NAME.into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(18.), px(19.))),
             }),
-            app_owns_titlebar_drag: true,
             kind: WindowKind::Normal,
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| AppView::new(window, cx)))
-            .detach_and_log_err(cx);
+        if let Err(error) = cx.open_window(options, |window, cx| cx.new(|cx| AppView::new(window, cx))) {
+            eprintln!("{APP_NAME}: could not open the window: {error:#}");
+            quit(cx);
+            return;
+        }
         cx.activate(true);
     });
 }

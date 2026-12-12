@@ -1,11 +1,11 @@
 //! Drawing and small controls of the Host cockpit: the 270° arc gauge and
 //! sparklines (`canvas` + `PathBuilder`, polylines only), mute toggles and
-//! runtime pills (gpui-kit `Button`), and text helpers.
+//! runtime pills (thm-ui `Button`), and text helpers.
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::{Selectable as _, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use thm_ui::{Button, ButtonCustomVariant, truncated};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use lyon::tessellation::{LineCap, LineJoin};
 use thm_core::health::Level;
 
 use crate::theme::{self, ControlSize as _, h_row};
@@ -41,12 +41,9 @@ fn stroke_polyline_cap(
     window: &mut Window,
 ) {
     let Some((first, rest)) = points.split_first() else { return };
-    let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(StrokeOptions {
-        line_width: width,
-        line_cap: cap,
-        line_join: LineJoin::Round,
-        ..Default::default()
-    }));
+    // gpui's `StrokeOptions` is lyon's: caps go through its builder.
+    let options = StrokeOptions::default().with_line_width(width).with_line_cap(cap).with_line_join(LineJoin::Round);
+    let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(options));
     if let Some([on, off]) = dash {
         path = path.dash_array(&[px(on), px(off)]);
     }
@@ -201,13 +198,15 @@ pub fn kv(label: impl Into<SharedString>, value: impl IntoElement) -> Div {
         .flex()
         .flex_col()
         .min_w_0()
-        .child(div().text_size(px(11.)).text_color(theme::TX3).child(label.into()))
+        // One line: gpui 0.2.2 caches a wrapped label's height from an early
+        // narrow layout probe, which made the vitals cards hundreds of px tall.
+        .child(div().text_size(px(11.)).text_color(theme::TX3).whitespace_nowrap().child(label.into()))
         .child(h_row().gap(px(6.)).min_w_0().child(value))
 }
 
 /// Monospace text.
 pub fn mono(text: impl Into<SharedString>) -> Div {
-    div().font_family(MONO).truncate().child(text.into())
+    div().font_family(MONO).overflow_hidden().child(truncated(text.into()))
 }
 
 /// `—` placeholder for a missing value.
@@ -280,7 +279,7 @@ pub fn status_text(level: Level, text: impl Into<SharedString>) -> Div {
         .gap(px(5.))
         .min_w_0()
         .child(theme::glyph(level, 11.))
-        .child(div().truncate().text_color(level_text_color(level)).child(text.into()))
+        .child(div().overflow_hidden().text_color(level_text_color(level)).child(truncated(text.into())))
 }
 
 /// Text colour for a value at `level`: pass reads as normal text.

@@ -6,7 +6,7 @@
 //! gpui-cn (Apache-2.0), itself derived from Herdr (Apache-2.0).
 
 use ghostty_vt::key::{Key, Mods};
-use gpui_kit::Keystroke;
+use gpui::Keystroke;
 
 /// One key press for the terminal's key encoder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,9 +58,10 @@ pub fn route(keystroke: &Keystroke) -> Route {
 
 /// The character a Ctrl chord is named after.
 ///
-/// gpui-pre-macos never reports `key_char` while Control is held
-/// (`events.rs:464`) and names the key after the layout's character for the
-/// hardware keycode (`events.rs:440`), so on macOS this is the key name. A
+/// gpui 0.2.2 on macOS never reports `key_char` while Control is held
+/// (`platform/mac/events.rs:417`) and names the key after the layout's
+/// character for the hardware keycode (`events.rs:392`), so on macOS this is
+/// the key name. A
 /// typed character the key table knows wins when a platform does report
 /// one. Ctrl chords ignore case, so the result is lowercased once.
 fn ctrl_char(typed: Option<&str>, name: &str) -> Option<char> {
@@ -152,7 +153,7 @@ pub fn key_code(name: &str) -> Key {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::Modifiers;
+    use gpui::Modifiers;
 
     /// A keystroke with exactly these fields (see [`mac_ctrl`] for the shape
     /// macOS gives Ctrl chords): `mods` is a `-`-joined list of `ctrl`,
@@ -250,10 +251,11 @@ mod tests {
         assert_eq!(encoded(route(&ks("", "a", Some("\u{7f}")))), (Key::Backspace, Mods::empty()));
     }
 
-    /// A Ctrl chord as gpui-pre-macos 0.3.16 `parse_keystroke` reports it:
-    /// `key` is the layout character for the keycode (events.rs:440, 487),
-    /// `key_char` is `None` while Control is held (events.rs:464), and Shift
-    /// stays set with a lowercase key (events.rs:476).
+    /// A Ctrl chord as gpui 0.2.2's macOS `parse_keystroke` reports it:
+    /// `key` is the layout character for the keycode
+    /// (`platform/mac/events.rs:392`), `key_char` is `None` while Control is
+    /// held (events.rs:417), and Shift stays set with a lowercase key
+    /// (events.rs:428).
     fn mac_ctrl(layout_char: &str, shift: bool) -> Keystroke {
         ks(if shift { "ctrl-shift" } else { "ctrl" }, layout_char, None)
     }

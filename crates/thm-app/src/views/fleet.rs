@@ -2,24 +2,19 @@
 //! status, link · RTT, CPU, memory, worst disk and workloads; sortable by
 //! custom order, alerts, CPU, RAM or disk; click a row → Host view.
 //!
-//! gpui-kit mapping: the summary/sort bar is glyph text plus a segmented
+//! Widget mapping (thm-ui): the summary/sort bar is glyph text plus a segmented
 //! `ButtonGroup` of ghost `Button`s; the matrix is a div grid with table
-//! semantics (header row, hairline rows, hover, selected accent) rather
-//! than `DataTable`, whose virtualised body needs a fixed height inside the
-//! shell's scroll pane and renders cells in a `TableState` context instead
-//! of the `AppView` listeners every row action needs. Mini bars are
+//! semantics (header row, hairline rows, hover, selected accent) inside the
+//! shell's scroll pane, with `AppView` listeners on every row action. Mini bars are
 //! `Progress`, chips/glyphs come from `crate::theme`, row actions are ghost
 //! icon `Button`s with tooltips, and the empty state uses a dashed panel
 //! with a `Button`.
 
 mod rows;
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::progress::Progress;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use thm_ui::{Button, ButtonCustomVariant, ButtonGroup, Icon, IconName, Progress, Tooltip, truncated};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use thm_core::health::{self, Level};
 
 use crate::app_view::AppView;
@@ -43,9 +38,6 @@ const W_CPU: f32 = 0.125;
 const W_MEM: f32 = 0.125;
 const W_DISK: f32 = 0.13;
 const W_WORK: f32 = 0.10;
-
-/// Lucide `bell-off` (ISC); not in gpui-kit's default icon set.
-const BELL_OFF_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"/><path d="m2 2 20 20"/><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"/></svg>"#;
 
 pub struct FleetView {
     /// Current sort mode (view-local, like the artboard's `APP.sort`).
@@ -170,7 +162,7 @@ fn tailnet_banner(state: &AppState) -> Div {
         .bg(theme::UNKNOWN_BG)
         .child(theme::glyph(Level::Unknown, 12.))
         .child(div().font_weight(FontWeight::SEMIBOLD).flex_none().child("Tailnet unavailable"))
-        .child(div().text_color(theme::TX2).truncate().min_w_0().child(error))
+        .child(div().text_color(theme::TX2).overflow_hidden().min_w_0().child(truncated(error)))
 }
 
 fn empty_state(cx: &mut Context<AppView>) -> Div {
@@ -206,7 +198,7 @@ fn cell(width: Option<f32>) -> Div {
 }
 
 fn caption(text: impl Into<SharedString>) -> Div {
-    div().text_size(px(theme::TEXT_SMALL)).text_color(theme::TX3).truncate().child(text.into())
+    div().text_size(px(theme::TEXT_SMALL)).text_color(theme::TX3).overflow_hidden().child(truncated(text.into()))
 }
 
 fn header_row() -> Div {
@@ -279,7 +271,7 @@ fn host_cell(row: &FleetRow) -> Div {
                         h_row()
                             .gap(px(6.))
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(row.name.clone()))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).overflow_hidden().child(truncated(row.name.clone())))
                             .when(row.is_self, |el| el.child(theme::chip("Self", ChipKind::SelfNode)))
                             .when(row.muted, |el| el.child(theme::chip("Muted", ChipKind::Muted))),
                     )
@@ -298,7 +290,7 @@ fn link_cell(row: &FleetRow) -> Div {
                 .gap(px(5.))
                 .min_w_0()
                 .when(flagged, |el| el.text_color(theme::status_color(link.level)).child(theme::glyph(link.level, 10.)))
-                .child(div().truncate().child(link.text.clone())),
+                .child(div().overflow_hidden().child(truncated(link.text.clone()))),
         )
         .child(caption(link.sub.clone()).font_family(MONO))
 }
@@ -339,14 +331,14 @@ fn workload_cell(row: &FleetRow) -> Div {
     };
     cell(Some(W_WORK))
         .child(if row.live {
-            div().font_family(MONO).truncate().child(format!("{}c · {}vm", row.containers, row.vms))
+            div().font_family(MONO).overflow_hidden().child(truncated(format!("{}c · {}vm", row.containers, row.vms)))
         } else {
             div().text_color(theme::TX3).child("—")
         })
         .child(caption(note).text_color(note_color))
 }
 
-/// Artboard `.ib`: borderless 28×28 icon button (gpui-kit medium, 16 px icon).
+/// Artboard `.ib`: borderless 28×28 icon button (15 px icon).
 fn icon_button(id: (&'static str, usize), icon: impl Into<Icon>, tooltip: &'static str) -> Button {
     Button::new(id).ghost().icon_control().icon(icon.into()).tooltip(tooltip)
 }
@@ -356,7 +348,7 @@ fn actions_cell(row: &FleetRow, count: usize, reorder: bool, cx: &mut Context<Ap
         (row.target.clone(), row.target.clone(), row.target.clone(), row.target.clone(), row.target.clone());
     let mute = if row.muted {
         // Artboard `.ib[aria-pressed=true]`: warn-tinted pressed bell.
-        icon_button(("fleet-mute", row.order), Icon::default().data(BELL_OFF_SVG), "Unmute host")
+        icon_button(("fleet-mute", row.order), IconName::BellOff, "Unmute host")
             .toggled(true)
             .custom(
                 ButtonCustomVariant::new(cx)

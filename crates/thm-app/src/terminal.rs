@@ -20,7 +20,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::task::Poll;
 
-use gpui_kit::*;
+use gpui::*;
 
 use crate::keys::TERMINAL_CONTEXT;
 use crate::theme;
@@ -78,7 +78,7 @@ impl TerminalSession {
     /// Start `ssh -t -- <host> [command]`: `command` is `None` for an
     /// interactive login or `Some(system::BTOP_COMMAND)`. Refuses hosts
     /// `system::valid_ssh_host` rejects. Focus it with
-    /// `window.focus(&session.focus_handle(cx), cx)`.
+    /// `window.focus(&session.focus_handle(cx))`.
     pub fn open(host: &str, command: Option<&str>, cx: &mut App) -> Result<Entity<Self>, String> {
         let (cols, rows) = INITIAL_GRID;
         let emu = Emulator::new(cols, rows, rgb_of(theme::TX), rgb_of(theme::BG))?;
@@ -217,7 +217,7 @@ impl TerminalSession {
         self.send(bytes, cx);
     }
 
-    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let Some((_, cell)) = self.layout else {
             return;
@@ -256,10 +256,10 @@ impl Render for TerminalSession {
             .bg(theme::BG)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| window.focus(&this.focus, cx)),
+                cx.listener(|this, _: &MouseDownEvent, window, _| window.focus(&this.focus)),
             )
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_scroll(cx.listener(Self::on_scroll))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(grid(cx.entity(), self.focus.clone(), focused))
     }
 }
@@ -454,7 +454,7 @@ fn paint_text(text: String, look: &Cell, fg: Hsla, origin: Point<Pixels>, m: &Me
     // Force every glyph onto the cell grid (wide cells hold one glyph).
     let force = (!look.wide).then_some(m.cell.width);
     let line = window.text_system().shape_line(text.into(), m.font_size, &[run], force);
-    let _ = line.paint(origin, m.cell.height, TextAlign::Left, None, window, cx);
+    let _ = line.paint(origin, m.cell.height, window, cx);
 }
 
 impl EntityInputHandler for TerminalSession {
@@ -530,7 +530,7 @@ impl EntityInputHandler for TerminalSession {
 
 #[cfg(test)]
 mod tests {
-    // Not `super::*`: the `gpui_kit::*` glob would shadow `#[test]`.
+    // Not `super::*`: the `gpui::*` glob would shadow `#[test]`.
     use super::{PAD_TOP, PAD_X, Rc, Rgb, Screen, color, grid_size, padded_grid_size, refreshed, rgb_of, theme};
 
     #[test]

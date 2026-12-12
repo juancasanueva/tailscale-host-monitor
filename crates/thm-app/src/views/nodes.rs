@@ -2,26 +2,20 @@
 //! which are monitored, and remove stale "not on tailnet" targets.
 //!
 //! Artboard mapping (`01-source-list.html` `nodesView`): search field →
-//! gpui-kit `Input` with a search-icon prefix and a `/` kbd suffix; filter
+//! thm-ui `Input` with a search-icon prefix and a `/` kbd suffix; filter
 //! segment → `Button`s (selected = raised surface) with mono counts;
 //! monitor column → `Switch`; Remove → danger-tinted `Button`; status marks
 //! → `theme::glyph` + text label; chips → `theme::chip`; loading →
-//! `Skeleton`. The table is a flex grid rather than `DataTable`: the shell
-//! already owns the scroll container (DataTable is virtualized and needs a
-//! fixed height) and rows call `AppView` commands directly.
+//! `Skeleton`. The table is a flex grid: the shell already owns the scroll
+//! container and rows call `AppView` commands directly.
 
 mod filter;
 
 use std::time::SystemTime;
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName, Selectable as _, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use thm_ui::{Button, ButtonCustomVariant, Icon, IconName, Input, InputEvent, InputState, Skeleton, Switch, Tooltip, truncated};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use thm_core::TailnetDevice;
 use thm_core::health::{self, Level};
 
@@ -164,18 +158,13 @@ impl NodesView {
 
     /// Search field plus the filter segment (artboard `.nbar`).
     fn search_bar(&self, counts: &[usize; 5], loading: bool, cx: &mut Context<AppView>) -> Div {
+        // thm-ui's default input is the artboard `.search`: 13 px text, 32 px.
         let input = Input::new(&self.search)
             .prefix(Icon::new(IconName::Search).text_color(theme::TX3))
             .suffix(theme::kbd("/"))
-            // Large gives the artboard's 13 px text; its 2.75 rem height
-            // (~36 px at the shell's 13 px rem) is pinned to `.search`'s 32 px
-            // below.
-            .large()
             .cleanable(true)
-            .aria_label("Search nodes by hostname, DNS name, IP, OS or tag");
-        // `Input::h` is the multi-line editor height; the frame height is the
-        // `Styled` one, which the input applies after its size variant.
-        let input = Styled::h(input, px(theme::SEARCH_H)).py_0();
+            .aria_label("Search nodes by hostname, DNS name, IP, OS or tag")
+            .h(px(theme::SEARCH_H));
         let mut seg =
             h_row().flex_none().gap(px(2.)).p(px(2.)).rounded(px(7.)).bg(theme::S1).border_1().border_color(theme::BD);
         for (i, f) in NodeFilter::ALL.into_iter().enumerate() {
@@ -289,7 +278,8 @@ fn cells(children: [AnyElement; 7]) -> Div {
     let widths = [None, Some(COL_NODE), Some(COL_OS), Some(COL_IP), None, Some(COL_LINK), Some(COL_PRESENCE)];
     let mut row = div().flex().flex_row().items_center().w_full().min_w_0();
     for (i, (child, width)) in children.into_iter().zip(widths).enumerate() {
-        let c = if i == 0 { cell(None).flex_none().w(px(COL_MONITOR)).flex_shrink_0() } else { cell(width) };
+        // gpui 0.2.2's `flex_none` keeps `flex_1`'s zero basis, so reset it.
+        let c = if i == 0 { cell(None).flex_none().flex_basis(Length::Auto).w(px(COL_MONITOR)) } else { cell(width) };
         row = row.child(c.child(child));
     }
     row
@@ -301,8 +291,8 @@ fn header_row() -> Div {
             .text_size(px(10.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme::TX3)
-            .truncate()
-            .child(text.to_uppercase())
+            .overflow_hidden()
+            .child(truncated(text.to_uppercase()))
             .into_any_element()
     };
     cells([th("Monitor"), th("Node"), th("OS"), th("Tailscale IP"), th("Tags"), th("Link · Key"), th("Presence")])
@@ -311,7 +301,7 @@ fn header_row() -> Div {
 }
 
 fn line(text: impl Into<SharedString>) -> Div {
-    div().min_w_0().truncate().child(text.into())
+    div().min_w_0().overflow_hidden().child(truncated(text.into()))
 }
 
 fn sub(text: impl Into<SharedString>) -> Div {
@@ -326,7 +316,7 @@ fn status_line(level: Level, text: String, small: bool) -> Div {
         .min_w_0()
         .when(small, |el| el.text_size(px(theme::TEXT_SMALL)))
         .child(theme::glyph(level, if small { 10. } else { 11. }))
-        .child(div().min_w_0().truncate().text_color(color).child(text))
+        .child(div().min_w_0().overflow_hidden().text_color(color).child(truncated(text)))
 }
 
 fn node_row(row: NodeRow<'_>, privacy: bool, now: SystemTime, cx: &mut Context<AppView>) -> Stateful<Div> {
@@ -573,10 +563,10 @@ fn stale_section(state: &AppState, stale: &[String], cx: &mut Context<AppView>) 
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .overflow_hidden()
                         .text_size(px(12.))
                         .text_color(theme::TX2)
-                        .child(format!("No device with this name in {tailnet} — renamed or removed?")),
+                        .child(truncated(format!("No device with this name in {tailnet} — renamed or removed?"))),
                 )
                 .child(
                     Button::new(("node-stale-remove", i))

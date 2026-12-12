@@ -6,11 +6,10 @@
 //! shape (filled circle, triangle, crossed square, dashed ring, barred ring)
 //! with a text label.
 
-use gpui_kit::component::Theme;
-use gpui_kit::component::button::Button;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use thm_core::health::Level;
+use thm_ui::Button;
 
 /// `#rrggbb` → [`Hsla`] at compile time (gpui hue is 0..1).
 pub const fn hex(rgb: u32) -> Hsla {
@@ -117,11 +116,10 @@ pub const SEARCH_H: f32 = 32.;
 
 /// Artboard control boxes in absolute pixels.
 ///
-/// gpui-kit sizes buttons in rem, and the shell's rem is the 13 px body
-/// text ([`TEXT`]), so `.small()` is 1.5 rem ≈ 19.5 px and medium 2 rem =
-/// 26 px. `Button` applies the caller's style last, so these explicit
-/// heights and paddings win over the size variant (which still picks the
-/// text and icon size).
+/// thm-ui's `Button` sizes already match (`.small()` 24 px, default 28 px);
+/// these helpers pin the exact artboard height and padding per control kind.
+/// `Button` applies the caller's style last, so they win over the size
+/// variant (which still picks the text and icon size).
 pub trait ControlSize: Styled + Sized {
     /// `.btn`: 28 px tall, `0 11px` padding.
     fn control(self) -> Self {
@@ -146,75 +144,66 @@ pub trait ControlSize: Styled + Sized {
 
 impl ControlSize for Button {}
 
-/// Override gpui-kit's dark theme with the artboard palette. Call after
-/// `Theme::change(ThemeMode::Dark, ..)` (a mode change reloads colours).
+/// Layout styles gpui 0.2.2 has no builder for.
+pub trait LayoutExt: Styled + Sized {
+    /// `flex-grow: grow` (gpui's `flex_grow()` is fixed at 1).
+    fn flex_grow_by(mut self, grow: f32) -> Self {
+        self.style().flex_grow = Some(grow);
+        self
+    }
+
+    /// `align-items: stretch`.
+    fn items_stretch(mut self) -> Self {
+        self.style().align_items = Some(AlignItems::Stretch);
+        self
+    }
+
+    /// `align-self: center`.
+    fn self_center(mut self) -> Self {
+        self.style().align_self = Some(AlignSelf::Center);
+        self
+    }
+}
+
+impl<E: Styled> LayoutExt for E {}
+
+/// The artboard palette as thm-ui's widget theme.
+pub fn ui_theme() -> thm_ui::Theme {
+    thm_ui::Theme {
+        background: BG,
+        surface: S1,
+        raised: S2,
+        hover: S3,
+        border: BD,
+        control_border: BD2,
+        foreground: TX,
+        muted_foreground: TX2,
+        subtle_foreground: TX3,
+        accent: ACC,
+        accent_hover: hex(0x96c3ff),
+        accent_active: hex(0x5f9ef5),
+        accent_foreground: BG,
+        accent_bg: ACC_BG,
+        accent_border: ACC_BD,
+        danger: FAIL,
+        danger_hover: hex(0xff8f8f),
+        danger_active: hex(0xe86363),
+        danger_foreground: BG,
+        switch_on: ACC,
+        switch_thumb: TX,
+        selection: hexa(0x7cb4ff, 0.3),
+        caret: ACC,
+        scrollbar_thumb: BD2,
+        text_size: px(TEXT),
+        text_size_small: px(12.),
+        radius: px(6.),
+        mono_font: "Menlo".into(),
+    }
+}
+
+/// Install [`ui_theme`] for every window (after `thm_ui::init`).
 pub fn apply(cx: &mut App) {
-    Theme::update(cx, |theme| {
-        theme.font_size = px(TEXT);
-        let c = &mut theme.colors;
-        c.background = BG;
-        c.foreground = TX;
-        c.border = BD;
-        c.input = BD2;
-        c.ring = ACC;
-        c.caret = ACC;
-        c.selection = hexa(0x7cb4ff, 0.3);
-        c.muted = S2;
-        c.muted_foreground = TX3;
-        c.accent = S3;
-        c.accent_foreground = TX;
-        c.primary = ACC;
-        c.primary_hover = hex(0x96c3ff);
-        c.primary_active = hex(0x5f9ef5);
-        c.primary_foreground = BG;
-        c.secondary = S2;
-        c.secondary_hover = S3;
-        c.secondary_active = S3;
-        c.secondary_foreground = TX;
-        c.button = S2;
-        c.button_hover = S3;
-        c.button_active = S3;
-        c.button_foreground = TX;
-        c.popover = S1;
-        c.popover_foreground = TX;
-        c.success = PASS;
-        c.warning = WARN;
-        c.danger = FAIL;
-        c.info = ACC;
-        c.link = ACC;
-        c.sidebar = SIDE;
-        c.sidebar_border = BD;
-        c.sidebar_foreground = TX;
-        c.sidebar_accent = ACC_BG;
-        c.sidebar_accent_foreground = TX;
-        c.title_bar = BG;
-        c.title_bar_border = BD;
-        c.tab_bar = S1;
-        c.tab_bar_segmented = S1;
-        c.tab_active = S3;
-        c.tab_active_foreground = TX;
-        c.tab_foreground = TX2;
-        c.list = S1;
-        c.list_hover = ROW_HOVER;
-        c.list_active = ACC_BG;
-        c.list_active_border = ACC_BD;
-        c.list_head = hex(0x171b22);
-        c.table = S1;
-        c.table_head = hex(0x171b22);
-        c.table_head_foreground = TX3;
-        c.table_hover = hex(0x1e222b);
-        c.table_active = ACC_BG;
-        c.table_active_border = ACC_BD;
-        c.table_row_border = BD;
-        c.progress_bar = ACC;
-        c.skeleton = S2;
-        c.scrollbar_thumb = BD2;
-        c.chart_1 = ACC;
-        c.chart_2 = TXC;
-        c.chart_3 = PASS;
-        c.chart_4 = WARN;
-        c.chart_5 = FAIL;
-    });
+    thm_ui::Theme::set(ui_theme(), cx);
 }
 
 // ---- status helpers ----
@@ -455,7 +444,7 @@ pub fn kbd(text: &str) -> Div {
         .child(text.to_owned())
 }
 
-/// Horizontal row with centred items (`h_flex` without the kit import).
+/// Horizontal row with centred items.
 pub fn h_row() -> Div {
     div().flex().flex_row().items_center()
 }
@@ -463,14 +452,14 @@ pub fn h_row() -> Div {
 #[cfg(test)]
 mod tests {
     use super::{ControlSize as _, FAIL, hex, status_color, status_label};
-    use gpui_kit::component::button::Button;
-    use gpui_kit::{Hsla, Length, Styled as _, px, rgb};
+    use gpui::{Hsla, Length, Styled as _, px, rgb};
+    use thm_ui::Button;
     use thm_core::health::Level;
 
     /// (height, width, left padding, right padding) the caller's style sets.
     fn box_of(mut button: Button) -> (Option<Length>, Option<Length>, Option<f32>, Option<f32>) {
         let style = button.style();
-        let pad = |p: Option<gpui_kit::DefiniteLength>| p.map(|p| f32::from(p.to_pixels(px(16.).into(), px(16.))));
+        let pad = |p: Option<gpui::DefiniteLength>| p.map(|p| f32::from(p.to_pixels(px(16.).into(), px(16.))));
         (style.size.height, style.size.width, pad(style.padding.left), pad(style.padding.right))
     }
 
@@ -497,6 +486,15 @@ mod tests {
             let expected: Hsla = rgb(value).into();
             assert!(close(hex(value), expected), "{value:06x}: {:?} vs {expected:?}", hex(value));
         }
+    }
+
+    #[test]
+    fn the_widget_theme_uses_the_artboard_palette() {
+        let t = super::ui_theme();
+        assert_eq!((t.background, t.surface, t.raised, t.hover), (super::BG, super::S1, super::S2, super::S3));
+        assert_eq!((t.border, t.control_border, t.foreground), (super::BD, super::BD2, super::TX));
+        assert_eq!((t.accent, t.accent_bg, t.danger), (super::ACC, super::ACC_BG, FAIL));
+        assert_eq!(f32::from(t.text_size), super::TEXT);
     }
 
     #[test]

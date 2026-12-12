@@ -6,12 +6,9 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{IconName, Selectable as _, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use thm_ui::{Button, ButtonCustomVariant, IconName, Switch, Tooltip, truncated};
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
 use thm_core::config::{self, AppConfig, CADENCE_PRESETS};
 use thm_core::health::Level;
 
@@ -338,7 +335,15 @@ fn app_card(state: &AppState, cx: &mut Context<AppView>) -> Div {
                                     .tooltip("Open config.json in your default editor (E)")
                                     .on_click(cx.listener(|this, _, window, cx| this.open_config(window, cx))),
                             )
-                            .child(caption(config_line).font_family("Menlo").truncate().min_w_0()),
+                            .child(
+                                div()
+                                    .text_size(px(theme::TEXT_SMALL))
+                                    .text_color(theme::TX3)
+                                    .font_family("Menlo")
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(truncated(config_line)),
+                            ),
                     )
                     .when_some(config_error, |el, error| {
                         el.child(
@@ -402,9 +407,9 @@ fn status_panel(state: &AppState, cx: &mut Context<AppView>) -> Div {
             .gap(px(6.))
             .min_w_0()
             .child(theme::glyph(daemon.level, 11.))
-            .child(div().truncate().child(daemon.headline))
+            .child(div().overflow_hidden().child(truncated(daemon.headline)))
             .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
-        div().truncate().child(daemon.detail),
+        div().overflow_hidden().child(truncated(daemon.detail)),
     )
     .pr(px(12.));
 
@@ -511,7 +516,7 @@ fn shortcuts_panel() -> Div {
             .py(px(7.))
             .when(i > 0, |el| el.border_t_1().border_color(theme::BD))
             .child(h_row().w(px(96.)).flex_none().child(theme::kbd(key)))
-            .child(div().min_w_0().child(*what))
+            .child(div().flex_1().min_w_0().child(*what))
     });
     panel()
         .child(heading("Keyboard shortcuts"))

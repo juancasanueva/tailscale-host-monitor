@@ -4,12 +4,14 @@
 //! there leaves the input (a second Escape goes back to Host).
 //!
 //! A focused terminal session (`Terminal` context) gets every key except
-//! Cmd chords: the app's non-Cmd bindings exclude it, and Tab / Shift-Tab
-//! (the kit Root's focus cycling) are disabled inside it.
+//! Cmd chords: the app's non-Cmd bindings exclude it. Nothing else binds
+//! Tab / Shift-Tab (gpui 0.2.2 has no default focus cycling, and thm-ui's
+//! `Input` bindings live in the `Input` context), so they reach the terminal
+//! without a passthrough binding.
 
-use gpui_kit::{KeyBinding, NoAction};
+use gpui::KeyBinding;
 
-gpui_kit::actions!(
+gpui::actions!(
     thm,
     [
         SelectHost1,
@@ -46,8 +48,6 @@ pub const CMD_SHORTCUT_CONTEXT: &str = "AppView && !Input";
 pub const OUTSIDE_TERMINAL_CONTEXT: &str = "AppView && !Terminal";
 /// Key context of a terminal session view.
 pub const TERMINAL_CONTEXT: &str = "Terminal";
-/// Keys other components bind that a focused terminal sends to its program.
-const TERMINAL_PASSTHROUGH: &[&str] = &["tab", "shift-tab"];
 /// Closes the selected terminal tab while a terminal has focus.
 pub const CLOSE_TERMINAL_KEY: &str = "cmd-w";
 
@@ -156,13 +156,12 @@ fn binding(key: &'static str, command: Command, in_input: bool) -> KeyBinding {
     }
 }
 
-/// Every shortcut binding plus the terminal passthrough; register once with
-/// `cx.bind_keys`.
+/// Every shortcut binding plus Cmd-W in a terminal; register once with
+/// `cx.bind_keys` (thm-ui's `Input` bindings come from `thm_ui::init`).
 pub fn bindings() -> Vec<KeyBinding> {
     KEYMAP
         .iter()
         .map(|(key, command, in_input)| binding(key, *command, *in_input))
-        .chain(TERMINAL_PASSTHROUGH.iter().map(|key| KeyBinding::new(key, NoAction, Some(TERMINAL_CONTEXT))))
         .chain([KeyBinding::new(CLOSE_TERMINAL_KEY, CloseTerminalTab, Some(TERMINAL_CONTEXT))])
         .collect()
 }
@@ -211,17 +210,23 @@ mod tests {
 
     #[test]
     fn bindings_parse() {
-        assert_eq!(bindings().len(), KEYMAP.len() + TERMINAL_PASSTHROUGH.len() + 1);
+        assert_eq!(bindings().len(), KEYMAP.len() + 1);
     }
 
-    use gpui_kit::{KeyContext, Keymap, Keystroke};
+    use gpui::{KeyContext, Keymap, Keystroke};
 
-    /// Action names the app keymap (plus the kit Root's Tab binding)
-    /// resolves for `key` with the given context stack, outermost first.
+    /// The app's context stacks, outermost first: the shell root, a focused
+    /// thm-ui text input, and a focused terminal session (the pane's
+    /// `v_split` and `TabBar` add no key context).
+    const SHELL: &[&str] = &[ROOT_CONTEXT];
+    const INPUT: &[&str] = &[ROOT_CONTEXT, thm_ui::input::KEY_CONTEXT];
+    const TERMINAL: &[&str] = &[ROOT_CONTEXT, TERMINAL_CONTEXT];
+
+    /// Action names the real keymap (app shortcuts plus thm-ui's input
+    /// bindings) resolves for `key` with the given context stack.
     fn resolve(key: &'static str, stack: &[&str]) -> Vec<&'static str> {
         let mut all = bindings();
-        // gpui-kit's Root binds Tab to focus cycling; stand in with any action.
-        all.push(KeyBinding::new("tab", NextView, Some("Root")));
+        all.extend(thm_ui::input::key_bindings());
         let keymap = Keymap::new(all);
         let stack: Vec<KeyContext> = stack.iter().map(|c| KeyContext::parse(c).expect("context")).collect();
         let input = [Keystroke::parse(key).expect("keystroke")];
@@ -230,28 +235,39 @@ mod tests {
 
     #[test]
     fn a_focused_terminal_gets_every_key_but_cmd_chords() {
-        let terminal = ["Root", ROOT_CONTEXT, TERMINAL_CONTEXT];
         for (key, _, _) in KEYMAP.iter().filter(|(k, _, _)| !k.starts_with("cmd-")) {
-            assert!(resolve(key, &terminal).is_empty(), "{key} must reach the terminal");
+            assert!(resolve(key, TERMINAL).is_empty(), "{key} must reach the terminal");
         }
-        for key in ["tab", "shift-tab", "ctrl-c", "up", "a"] {
-            assert!(resolve(key, &terminal).is_empty(), "{key} must reach the terminal");
+        for key in ["tab", "shift-tab", "ctrl-c", "up", "a", "backspace", "enter", "cmd-a", "cmd-v"] {
+            assert!(resolve(key, TERMINAL).is_empty(), "{key} must reach the terminal");
         }
-        assert_eq!(resolve("cmd-r", &terminal), ["thm::RefreshSelected"]);
-        assert_eq!(resolve("cmd-w", &terminal), ["thm::CloseTerminalTab"]);
-        assert!(resolve("cmd-w", &["Root", ROOT_CONTEXT]).is_empty(), "cmd-w only inside a terminal");
+        assert_eq!(resolve("cmd-r", TERMINAL), ["thm::RefreshSelected"]);
+        assert_eq!(resolve("cmd-w", TERMINAL), ["thm::CloseTerminalTab"]);
+        assert!(resolve("cmd-w", SHELL).is_empty(), "cmd-w only inside a terminal");
     }
 
     #[test]
     fn app_shortcuts_still_work_outside_the_terminal() {
-        let shell = ["Root", ROOT_CONTEXT];
-        assert_eq!(resolve("t", &shell), ["thm::OpenSsh"]);
-        assert_eq!(resolve("escape", &shell), ["thm::BackToHost"]);
-        assert_eq!(resolve("tab", &shell), ["thm::NextView"]);
-        let input = ["Root", ROOT_CONTEXT, "Input"];
-        assert!(resolve("t", &input).is_empty());
-        assert_eq!(resolve("escape", &input), ["thm::BackToHost"]);
-        assert_eq!(resolve("cmd-r", &input), ["thm::RefreshSelected"]);
+        assert_eq!(resolve("t", SHELL), ["thm::OpenSsh"]);
+        assert_eq!(resolve("left", SHELL), ["thm::PrevView"]);
+        assert_eq!(resolve("escape", SHELL), ["thm::BackToHost"]);
+        assert!(resolve("tab", SHELL).is_empty(), "nothing binds Tab");
+        assert!(resolve("t", INPUT).is_empty());
+        assert_eq!(resolve("escape", INPUT), ["thm::BackToHost"]);
+        assert_eq!(resolve("cmd-r", INPUT), ["thm::RefreshSelected"]);
+    }
+
+    #[test]
+    fn a_focused_input_edits_instead_of_running_shortcuts() {
+        assert_eq!(resolve("left", INPUT), ["input::Left"]);
+        assert_eq!(resolve("right", INPUT), ["input::Right"]);
+        assert_eq!(resolve("backspace", INPUT), ["input::Backspace"]);
+        assert_eq!(resolve("cmd-a", INPUT), ["input::SelectAll"]);
+        for (key, _, in_input) in KEYMAP {
+            if !in_input {
+                assert!(!resolve(key, INPUT).iter().any(|a| a.starts_with("thm::")), "{key} must not fire in an input");
+            }
+        }
     }
 
     /// Action names `key` resolves to with the given context stack when it is
@@ -266,30 +282,29 @@ mod tests {
 
     #[test]
     fn a_cmd_chord_not_meant_for_inputs_stays_out_of_inputs() {
-        let input = ["Root", ROOT_CONTEXT, "Input"];
-        assert!(resolve_extra("cmd-x", false, &input).is_empty());
+        assert!(resolve_extra("cmd-x", false, INPUT).is_empty());
         // Cmd chords stay with the app in a terminal (S5) and the shell.
-        assert_eq!(resolve_extra("cmd-x", false, &["Root", ROOT_CONTEXT, TERMINAL_CONTEXT]), ["thm::NextView"]);
-        assert_eq!(resolve_extra("cmd-x", false, &["Root", ROOT_CONTEXT]), ["thm::NextView"]);
+        assert_eq!(resolve_extra("cmd-x", false, TERMINAL), ["thm::NextView"]);
+        assert_eq!(resolve_extra("cmd-x", false, SHELL), ["thm::NextView"]);
         // An input-safe Cmd chord works everywhere.
-        assert_eq!(resolve_extra("cmd-x", true, &input), ["thm::NextView"]);
+        assert_eq!(resolve_extra("cmd-x", true, INPUT), ["thm::NextView"]);
     }
 
     #[test]
-    fn a_terminal_nested_in_the_pane_still_gets_every_key() {
-        let nested = ["Root", ROOT_CONTEXT, "Resizable", "TabPanel", TERMINAL_CONTEXT];
+    fn a_terminal_in_the_pane_gets_ctrl_chords_and_editing_keys() {
+        let nested = TERMINAL;
         for (key, _, _) in KEYMAP.iter().filter(|(k, _, _)| !k.starts_with("cmd-")) {
-            assert!(resolve(key, &nested).is_empty(), "{key} must reach the terminal");
+            assert!(resolve(key, nested).is_empty(), "{key} must reach the terminal");
         }
         for key in ["tab", "shift-tab", "escape", "left", "ctrl-c"] {
-            assert!(resolve(key, &nested).is_empty(), "{key} must reach the terminal");
+            assert!(resolve(key, nested).is_empty(), "{key} must reach the terminal");
         }
         let ctrl_chords = ('a'..='z').map(|c| format!("ctrl-{c}")).chain(["ctrl-[", "ctrl-]", "ctrl-\\"].map(String::from));
         for chord in ctrl_chords {
             let key: &'static str = Box::leak(chord.into_boxed_str());
-            assert!(resolve(key, &nested).is_empty(), "{key} must reach the terminal");
+            assert!(resolve(key, nested).is_empty(), "{key} must reach the terminal");
         }
-        assert_eq!(resolve("cmd-r", &nested), ["thm::RefreshSelected"]);
-        assert_eq!(resolve("cmd-w", &nested), ["thm::CloseTerminalTab"]);
+        assert_eq!(resolve("cmd-r", nested), ["thm::RefreshSelected"]);
+        assert_eq!(resolve("cmd-w", nested), ["thm::CloseTerminalTab"]);
     }
 }

@@ -9,8 +9,8 @@
 //! ```ignore
 //! impl XView {
 //!     /// Called once by the shell when the window opens. Create any
-//!     /// gpui-kit entities the view needs here (`InputState`,
-//!     /// `TableState<Delegate>`, …) with `cx.new(..)`.
+//!     /// entities the view needs here (thm-ui's `InputState`, …) with
+//!     /// `cx.new(..)`.
 //!     pub fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self;
 //!
 //!     /// Called on every shell render while the view is current. Returns
@@ -53,7 +53,7 @@ pub mod fleet;
 pub mod host;
 pub mod nodes;
 
-use gpui_kit::*;
+use gpui::*;
 
 use crate::app_view::AppView;
 use crate::state::{AppState, View};
