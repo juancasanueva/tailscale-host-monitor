@@ -672,5 +672,7 @@ mod tests {
         assert!(!s.snapshots.contains_key("beta"), "a removed host's late result was stored");
         assert!(!s.fetched_at.contains_key("beta"));
         assert_eq!(s.sweep.targets, ["alpha"]);
+        assert!(!s.sweep.done, "a removed host's late result completed the sweep");
+        assert_eq!(s.last_all_hosts, None);
     }
 }
