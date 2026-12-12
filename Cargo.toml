@@ -6,7 +6,7 @@ members = ["crates/thm-core", "crates/thm-app"]
 version = "1.1.1"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/juancasanueva/TailscaleHostMonitor"
+repository = "https://github.com/juancasanueva/tailscale-host-monitor"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

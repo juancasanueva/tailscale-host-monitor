@@ -42,8 +42,10 @@ codesign --verify --strict --verbose=2 "$app"
 echo "==> notarize"
 rm -f "$zip"
 ditto -c -k --keepParent --sequesterRsrc "$app" "$zip"
+# Keep notarytool's JSON even when it exits non-zero, so a rejection's
+# submission id still reaches the log fetch below.
 result=$(xcrun notarytool submit "$zip" --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" \
-    --issuer "$ASC_ISSUER_ID" --wait --output-format json) || result=""
+    --issuer "$ASC_ISSUER_ID" --wait --output-format json) || true
 status=$(printf '%s' "$result" | plutil -extract status raw -o - - 2>/dev/null || true)
 if [ "$status" != "Accepted" ]; then
     submission=$(printf '%s' "$result" | plutil -extract id raw -o - - 2>/dev/null || true)
