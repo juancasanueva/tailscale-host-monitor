@@ -68,6 +68,7 @@ pub struct Screen {
 
 impl Screen {
     /// Text of row `y`, trailing blanks trimmed.
+    #[cfg(test)]
     pub fn row_text(&self, y: usize) -> String {
         let mut text = String::new();
         for cell in self.rows.get(y).into_iter().flatten() {
@@ -137,6 +138,7 @@ impl Emulator {
     }
 
     /// `(cols, rows)`.
+    #[cfg(test)]
     pub fn size(&self) -> (u16, u16) {
         (self.terminal.cols().unwrap_or(1), self.terminal.rows().unwrap_or(1))
     }

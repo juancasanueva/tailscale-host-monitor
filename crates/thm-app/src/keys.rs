@@ -31,6 +31,7 @@ gpui_kit::actions!(
         SearchNodes,
         OpenConfig,
         BackToHost,
+        CloseTerminalTab,
     ]
 );
 
@@ -45,6 +46,8 @@ pub const OUTSIDE_TERMINAL_CONTEXT: &str = "AppView && !Terminal";
 pub const TERMINAL_CONTEXT: &str = "Terminal";
 /// Keys other components bind that a focused terminal sends to its program.
 const TERMINAL_PASSTHROUGH: &[&str] = &["tab", "shift-tab"];
+/// Closes the selected terminal tab while a terminal has focus.
+pub const CLOSE_TERMINAL_KEY: &str = "cmd-w";
 
 /// What a shortcut does, independent of gpui action types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,12 +102,13 @@ pub const SHORTCUT_HELP: &[(&str, &str)] = &[
     ("← / →", "Previous / next view"),
     ("r", "Refresh selected host"),
     ("R", "Refresh every host"),
-    ("T", "Open SSH in Terminal"),
-    ("B", "Run btop › htop › top over SSH"),
+    ("T", "Open SSH in a terminal tab"),
+    ("B", "Run btop › htop › top in a terminal tab"),
     ("P", "Toggle privacy mask"),
     ("/", "Search nodes"),
     ("E", "Open config.json"),
     ("Esc", "Back to Host"),
+    ("⌘W", "Close the focused terminal tab"),
 ];
 
 /// Cmd chords stay with the app everywhere; other keys never fire while a
@@ -151,6 +155,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         .iter()
         .map(|(key, command, in_input)| binding(key, *command, *in_input))
         .chain(TERMINAL_PASSTHROUGH.iter().map(|key| KeyBinding::new(key, NoAction, Some(TERMINAL_CONTEXT))))
+        .chain([KeyBinding::new(CLOSE_TERMINAL_KEY, CloseTerminalTab, Some(TERMINAL_CONTEXT))])
         .collect()
 }
 
@@ -198,7 +203,7 @@ mod tests {
 
     #[test]
     fn bindings_parse() {
-        assert_eq!(bindings().len(), KEYMAP.len() + TERMINAL_PASSTHROUGH.len());
+        assert_eq!(bindings().len(), KEYMAP.len() + TERMINAL_PASSTHROUGH.len() + 1);
     }
 
     use gpui_kit::{KeyContext, Keymap, Keystroke};
@@ -225,6 +230,8 @@ mod tests {
             assert!(resolve(key, &terminal).is_empty(), "{key} must reach the terminal");
         }
         assert_eq!(resolve("cmd-r", &terminal), ["thm::RefreshSelected"]);
+        assert_eq!(resolve("cmd-w", &terminal), ["thm::CloseTerminalTab"]);
+        assert!(resolve("cmd-w", &["Root", ROOT_CONTEXT]).is_empty(), "cmd-w only inside a terminal");
     }
 
     #[test]

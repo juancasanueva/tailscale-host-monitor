@@ -16,10 +16,12 @@ Branch `feat/embedded-terminal`. SSH and btop open inside the app in a bottom pa
 | ID | Specs | Route | Status | Commit |
 |----|-------|-------|--------|--------|
 | T1 | S4 S5 | worker | done (88 tests, clippy clean) | see L5 |
-| T2 | S1 S2 S3 | inline | pending | |
+| T1b | S4 S5 | worker | pending | |
+| T2 | S1 S2 S3 | worker | done (92 tests, clippy clean) | see L7 |
 | T3 | S1–S5 | inline | pending | |
 
 - T1 — `terminal` module: PTY session (portable-pty, reader thread → channel), ghostty-vt `Terminal` + render snapshot painted as a cell grid on a gpui canvas, key encoding, resize, title/exit handling; unit tests for argv/key mapping.
+- T1b — review-f0523724f7eecac1 advisories: output task starves UI (R4-001: yield/cap per update), kill ssh off the UI thread (R3-kill/R4-002), IME dead keys/composition bypassed by on_key_down (R3-ime), Cmd chords now fire inside inputs (R3-cmd-chords), exit code race (R3-exit/R4-003), snapshot error swallowed (R3-snapshot/R4-004), resize desync (R4-005), document build-time download + GHOSTTY_RELEASE_DIR (R4-006).
 - T2 — pane: `v_resizable` split under the toolbar, `TabBar` with closable tabs, `AppView::open_ssh/open_btop` open tabs; remove Terminal.app osascript path; README/About shortcut copy.
 - T3 — functional check in the running app (open ssh + btop tabs, type, resize, close), lint, tests, docs.
 
@@ -30,3 +32,5 @@ Branch `feat/embedded-terminal`. SSH and btop open inside the app in a bottom pa
 - **L3** (user decisions): binding = "ghostty-vt crate (prebuilt, no Zig)"; pane scope = "Below the main area in every view".
 - **L4** (evidence): spike `cargo build -p thm-app` with `ghostty-vt = "0.9"` + `portable-pty = "0.9"` succeeds in 43 s (prebuilt libghostty-vt 1.0.1 downloaded and linked, no Zig). Reference implementation for porting: gpui-cn 0.9.0 `src/terminal/` (Apache-2.0), unpacked at `/tmp/thm-ref/gpui-cn`.
 - **L5** (evidence): T1 worker — `terminal` module (terminal.rs, emulator.rs, input.rs, pty.rs), key contexts `AppView && !Input && !Terminal` / Escape `AppView && !Terminal`, Tab passthrough in `Terminal`. `cargo test -p thm-app` 88 passed; clippy clean. Deferred: selection/copy, mouse reporting, Option-as-Alt, IME preedit drawing. Not yet exercised live (T3).
+- **L6** (evidence): native review lineage review-f0523724f7eecac1 on 4015051..fb3b105 (risk, resilience, reliability) approved and acknowledged; 11 advisories → T1b. Slice boundary: fb3b105 alone (1359 authored lines; port of a terminal widget, own slice because of risk item 5).
+- **L7** (evidence): T2 worker — `terminal_pane.rs` (Tabs model + TerminalPane), v_resizable split (280 px default, 120 px min), closable tabs labelled `<display host> ssh|btop` (privacy-aware, program titles not shown), Cmd-W closes the selected tab, Terminal.app osascript path removed, README/help copy updated. 92 tests, clippy clean. Not yet exercised live (T3).

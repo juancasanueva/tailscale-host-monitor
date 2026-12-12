@@ -108,7 +108,9 @@ on macOS. The bundle script strips the binary with the system `strip` instead.
 2. In **Nodes**, turn on monitoring for the machines you want to watch. Linux machines
    report full health data. Other machines show only Tailscale status.
 3. Use **Host** for one machine and **Fleet** for all of them. The SSH and btop buttons
-   open Terminal.app. The first time, macOS asks whether the app may control Terminal.
+   open a terminal tab in a pane below the main area. Each session gets its own tab; drag
+   the divider to resize the pane, and close a tab to end its session. Closing the last tab
+   hides the pane. The terminal is built on libghostty-vt, Ghostty's terminal emulator.
 
 ### Keyboard shortcuts
 
@@ -118,15 +120,17 @@ on macOS. The bundle script strips the binary with the system `strip` instead.
 | `←` / `→` | Previous / next view |
 | `r` | Refresh selected host (`⌘R` works even while typing) |
 | `R` | Refresh every host |
-| `T` | Open SSH in Terminal |
-| `B` | Run btop › htop › top over SSH |
+| `T` | Open SSH in a terminal tab |
+| `B` | Run btop › htop › top in a terminal tab |
 | `P` | Toggle privacy mask |
 | `/` | Search nodes |
 | `E` | Open config.json |
 | `Esc` | Back to Host |
+| `⌘W` | Close the focused terminal tab |
 
 While a text field has focus, single-letter shortcuts type into the field. `Esc` leaves the
-field.
+field. While a terminal tab has focus, every key except `⌘` shortcuts goes to the terminal.
+Click the page above it to use the single-letter shortcuts again.
 
 ## Configuration
 
@@ -196,9 +200,11 @@ last change, with mode `0600` (only you can read it).
   kills any `ssh` still running and starts no new ones. The keepalive (`ServerAliveInterval=10`,
   `ServerAliveCountMax=3`) makes an `ssh` left behind by a crash exit within about 30 s once
   the host stops answering. Because these options are passed on the command line, they take
-  precedence over `~/.ssh/config` and can't be overridden there. Terminal sessions
-  use `ssh -t -- <host>`. Values passed to AppleScript are arguments, never pasted into the
-  script text.
+  precedence over `~/.ssh/config` and can't be overridden there. Terminal tabs
+  run `ssh -t -- <host>` directly on a local pseudo-terminal, with no shell in between.
+  Closing a tab kills its `ssh`; quitting closes the pseudo-terminals, which hangs up the
+  rest.
+  Notification text passed to AppleScript is an argument, never pasted into the script text.
 - The app uses your own SSH keys, agent, and `~/.ssh/config`. It never stores or asks for
   credentials.
 
@@ -219,7 +225,7 @@ cargo run -p thm-core --bin thm-probe -- status --host web-1 --compact
 | Crate | Role |
 |---|---|
 | `crates/thm-core` | Plain Rust with no UI and full test coverage. Covers Tailscale discovery and parsing, the remote script, the SSH command runner (timeouts, process-group kill, output caps), output parsers, health rules and summaries, CPU and network rates, sparkline history, config, mutes, and the snapshot cache. |
-| `crates/thm-app` | The gpui-kit window app: shell (sidebar, toolbar, views), app state, refresh scheduler, keyboard shortcuts, privacy mode, and macOS features (Terminal, notifications). |
+| `crates/thm-app` | The gpui-kit window app: shell (sidebar, toolbar, views), app state, refresh scheduler, keyboard shortcuts, privacy mode, the embedded terminal pane (libghostty-vt), and macOS notifications. |
 
 Packaging lives in `packaging/` (the Info.plist template and the app icon) and `scripts/`
 (`bundle.sh`, `make-icon.sh`).
