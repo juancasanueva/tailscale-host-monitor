@@ -17,3 +17,7 @@ thm-core = { path = "../thm-core" }
 # gpui-kit already enables gpui's `runtime_shaders` on desktop, so no Metal
 # toolchain is required to build.
 gpui-kit = "0.13"
+# Embedded terminal: libghostty-vt (official prebuilt, statically linked) for
+# terminal emulation, portable-pty for the local `ssh -t` pseudo-terminal.
+ghostty-vt = "0.9"
+portable-pty = "0.9"

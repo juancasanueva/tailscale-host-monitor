@@ -2,8 +2,12 @@
 //! exclude focused text inputs (`!Input`), so typing in the Nodes search box
 //! never triggers a shortcut. `cmd-r` also works from an input, and Escape
 //! there leaves the input (a second Escape goes back to Host).
+//!
+//! A focused terminal session (`Terminal` context) gets every key except
+//! Cmd chords: the app's non-Cmd bindings exclude it, and Tab / Shift-Tab
+//! (the kit Root's focus cycling) are disabled inside it.
 
-use gpui_kit::KeyBinding;
+use gpui_kit::{KeyBinding, NoAction};
 
 gpui_kit::actions!(
     thm,
@@ -32,8 +36,15 @@ gpui_kit::actions!(
 
 /// Key context set on the root view.
 pub const ROOT_CONTEXT: &str = "AppView";
-/// Context predicate for single-key shortcuts: not while an input has focus.
-pub const SHORTCUT_CONTEXT: &str = "AppView && !Input";
+/// Context predicate for single-key shortcuts: not while an input or a
+/// terminal has focus.
+pub const SHORTCUT_CONTEXT: &str = "AppView && !Input && !Terminal";
+/// Context predicate for non-Cmd keys that also work inside inputs.
+pub const OUTSIDE_TERMINAL_CONTEXT: &str = "AppView && !Terminal";
+/// Key context of a terminal session view.
+pub const TERMINAL_CONTEXT: &str = "Terminal";
+/// Keys other components bind that a focused terminal sends to its program.
+const TERMINAL_PASSTHROUGH: &[&str] = &["tab", "shift-tab"];
 
 /// What a shortcut does, independent of gpui action types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,8 +107,20 @@ pub const SHORTCUT_HELP: &[(&str, &str)] = &[
     ("Esc", "Back to Host"),
 ];
 
+/// Cmd chords stay with the app everywhere; other keys never fire while a
+/// terminal has focus.
+fn context_for(key: &str, in_input: bool) -> &'static str {
+    if key.starts_with("cmd-") || key.contains("-cmd-") {
+        ROOT_CONTEXT
+    } else if in_input {
+        OUTSIDE_TERMINAL_CONTEXT
+    } else {
+        SHORTCUT_CONTEXT
+    }
+}
+
 fn binding(key: &'static str, command: Command, in_input: bool) -> KeyBinding {
-    let context = Some(if in_input { ROOT_CONTEXT } else { SHORTCUT_CONTEXT });
+    let context = Some(context_for(key, in_input));
     match command {
         Command::SelectHost(0) => KeyBinding::new(key, SelectHost1, context),
         Command::SelectHost(1) => KeyBinding::new(key, SelectHost2, context),
@@ -121,9 +144,14 @@ fn binding(key: &'static str, command: Command, in_input: bool) -> KeyBinding {
     }
 }
 
-/// Every shortcut binding; register once with `cx.bind_keys`.
+/// Every shortcut binding plus the terminal passthrough; register once with
+/// `cx.bind_keys`.
 pub fn bindings() -> Vec<KeyBinding> {
-    KEYMAP.iter().map(|(key, command, in_input)| binding(key, *command, *in_input)).collect()
+    KEYMAP
+        .iter()
+        .map(|(key, command, in_input)| binding(key, *command, *in_input))
+        .chain(TERMINAL_PASSTHROUGH.iter().map(|key| KeyBinding::new(key, NoAction, Some(TERMINAL_CONTEXT))))
+        .collect()
 }
 
 #[cfg_attr(not(test), allow(dead_code, reason = "pure lookup for tests and help"))]
@@ -170,6 +198,44 @@ mod tests {
 
     #[test]
     fn bindings_parse() {
-        assert_eq!(bindings().len(), KEYMAP.len());
+        assert_eq!(bindings().len(), KEYMAP.len() + TERMINAL_PASSTHROUGH.len());
+    }
+
+    use gpui_kit::{KeyContext, Keymap, Keystroke};
+
+    /// Action names the app keymap (plus the kit Root's Tab binding)
+    /// resolves for `key` with the given context stack, outermost first.
+    fn resolve(key: &'static str, stack: &[&str]) -> Vec<&'static str> {
+        let mut all = bindings();
+        // gpui-kit's Root binds Tab to focus cycling; stand in with any action.
+        all.push(KeyBinding::new("tab", NextView, Some("Root")));
+        let keymap = Keymap::new(all);
+        let stack: Vec<KeyContext> = stack.iter().map(|c| KeyContext::parse(c).expect("context")).collect();
+        let input = [Keystroke::parse(key).expect("keystroke")];
+        keymap.bindings_for_input(&input, &stack).0.iter().map(|b| b.action().name()).collect()
+    }
+
+    #[test]
+    fn a_focused_terminal_gets_every_key_but_cmd_chords() {
+        let terminal = ["Root", ROOT_CONTEXT, TERMINAL_CONTEXT];
+        for (key, _, _) in KEYMAP.iter().filter(|(k, _, _)| !k.starts_with("cmd-")) {
+            assert!(resolve(key, &terminal).is_empty(), "{key} must reach the terminal");
+        }
+        for key in ["tab", "shift-tab", "ctrl-c", "up", "a"] {
+            assert!(resolve(key, &terminal).is_empty(), "{key} must reach the terminal");
+        }
+        assert_eq!(resolve("cmd-r", &terminal), ["thm::RefreshSelected"]);
+    }
+
+    #[test]
+    fn app_shortcuts_still_work_outside_the_terminal() {
+        let shell = ["Root", ROOT_CONTEXT];
+        assert_eq!(resolve("t", &shell), ["thm::OpenSsh"]);
+        assert_eq!(resolve("escape", &shell), ["thm::BackToHost"]);
+        assert_eq!(resolve("tab", &shell), ["thm::NextView"]);
+        let input = ["Root", ROOT_CONTEXT, "Input"];
+        assert!(resolve("t", &input).is_empty());
+        assert_eq!(resolve("escape", &input), ["thm::BackToHost"]);
+        assert_eq!(resolve("cmd-r", &input), ["thm::RefreshSelected"]);
     }
 }

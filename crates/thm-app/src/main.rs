@@ -13,6 +13,7 @@ mod scheduler;
 mod sidebar;
 mod state;
 mod system;
+mod terminal;
 mod theme;
 mod toolbar;
 mod views;
