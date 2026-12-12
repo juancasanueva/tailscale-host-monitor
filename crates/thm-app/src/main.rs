@@ -14,6 +14,7 @@ mod sidebar;
 mod state;
 mod system;
 mod terminal;
+mod terminal_pane;
 mod theme;
 mod toolbar;
 mod views;

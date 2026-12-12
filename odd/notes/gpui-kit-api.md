@@ -89,3 +89,10 @@ taffy = { opt-level = 3 }
 11. `use gpui_kit::prelude::FluentBuilder as _;` needed for `.when`.
 12. runtime_shaders confirmed enabled by gpui-kit; builds without the Metal toolchain.
 13. gentle-screen input injection (click/keys) needs Accessibility permission for Gentle Shell; screenshots work without it.
+
+## Verified (T2 terminal pane, against gpui-component 0.13 / gpui-base 0.13 / gpui-pre 0.3.16)
+14. Split: `use gpui_kit::component::{ResizableState, resizable_panel, v_resizable}`; own `split: Entity<ResizableState>` (`cx.new(|_| ResizableState::default())`) and render `v_resizable("id").with_state(&split).child(resizable_panel().size_range(px(120.)..Pixels::MAX).child(top)).child(resizable_panel().size(px(280.)).size_range(..).child(bottom))`. A panel with no `.size()` flexes; `.size()` is only the first-render size, the state keeps drags. Don't put `.overflow_hidden()` on a panel (clips the handle); scroll inside it.
+15. Closable tabs: `Tab::new().label(..).suffix(Button::new(("close-tab", ix)).icon(IconName::Close).xsmall().ghost().tab_stop(false).on_click(cx.listener(move |this, _, w, cx| { cx.stop_propagation(); .. })))`; `TabBar` is `Sizable` (`.small()`).
+16. `#[test]` inside a module that has `use gpui_kit::*` in scope via `use super::*` hits "recursion limit reached while expanding #[test]" (gpui's `test` macro shadows std's). Import test items explicitly.
+17. A key binding with `NoAction` in a deeper context (e.g. `"Terminal"`) disables shallower bindings for that key (Root's `tab`/`shift-tab`), so the key reaches `on_key_down`. `!Ctx` in a predicate checks the whole context stack.
+18. `ScrollWheel` listeners: `on_scroll` (`on_scroll_wheel` is deprecated). `FocusHandle::contains_focused(window, cx)` tells whether focus is inside an element.

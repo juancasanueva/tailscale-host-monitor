@@ -9,9 +9,6 @@
 //! The input-method handler follows gpui-cn (Apache-2.0), itself derived
 //! from Herdr (Apache-2.0).
 
-// TODO(T2): drop once the terminal pane opens sessions.
-#![allow(dead_code, reason = "the terminal pane (T2) opens sessions")]
-
 mod emulator;
 mod input;
 mod pty;
@@ -116,11 +113,6 @@ impl TerminalSession {
     /// The remote command (`None` for an interactive login).
     pub fn command(&self) -> Option<&str> {
         self.command.as_deref()
-    }
-
-    /// The latest title the program set.
-    pub fn title(&self) -> Option<&str> {
-        self.title.as_deref()
     }
 
     pub fn has_exited(&self) -> bool {

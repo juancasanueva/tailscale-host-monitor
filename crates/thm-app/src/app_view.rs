@@ -5,6 +5,7 @@
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{ResizableState, resizable_panel, v_resizable};
 use gpui_kit::*;
 use thm_core::config::AppConfig;
 
@@ -12,6 +13,7 @@ use crate::keys::{self, Command};
 use crate::scheduler::{is_due, SaveState};
 use crate::state::{AppState, View};
 use crate::system;
+use crate::terminal_pane::{self, Kind, TerminalPane};
 use crate::theme;
 use crate::views::Views;
 use crate::{sidebar, toolbar};
@@ -20,6 +22,11 @@ pub struct AppView {
     focus_handle: FocusHandle,
     pub state: AppState,
     pub views: Views,
+    /// Terminal sessions shown as tabs below the main area (S2, S3).
+    pub(crate) terminals: TerminalPane,
+    /// Content / terminal split; kept while the pane is hidden so the
+    /// divider position survives closing the last tab.
+    split: Entity<ResizableState>,
     /// A press on a drag region armed a window move (see [`AppView::drag_region`]).
     drag_armed: bool,
     pub(crate) config_save: SaveState,
@@ -38,6 +45,8 @@ impl AppView {
             focus_handle,
             state: AppState::load(),
             views: Views::new(window, cx),
+            terminals: TerminalPane::default(),
+            split: cx.new(|_| ResizableState::default()),
             drag_armed: false,
             config_save: SaveState::default(),
             fetch_task: None,
@@ -126,20 +135,17 @@ impl AppView {
         cx.notify();
     }
 
-    /// Open Terminal.app with `ssh -t -- <host>` (online hosts only).
+    /// Open `ssh -t -- <host>` in a new terminal tab (online hosts only).
     pub fn open_ssh(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.state.display_host(target);
         if !self.state.can_ssh(target) {
             let why = if self.state.is_stale(target) { "not on the tailnet" } else { "offline" };
             return self.announce(format!("SSH unavailable — {name} is {why}"), window, cx);
         }
-        match system::open_terminal(target, None) {
-            Ok(()) => self.announce(format!("Opening Terminal: ssh -t -- {name}"), window, cx),
-            Err(error) => self.announce(error, window, cx),
-        }
+        self.open_terminal(target, Kind::Ssh, format!("Opening ssh -t -- {name}"), window, cx);
     }
 
-    /// Open Terminal.app running btop › htop › top (online Linux hosts only).
+    /// Open a terminal tab running btop › htop › top (online Linux hosts only).
     pub fn open_btop(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.state.display_host(target);
         if !self.state.can_btop(target) {
@@ -149,9 +155,22 @@ impl AppView {
             };
             return self.announce(format!("btop needs an online Linux host — {name} {why}"), window, cx);
         }
-        match system::open_terminal(target, Some(system::BTOP_COMMAND)) {
-            Ok(()) => self.announce(format!("Opening Terminal: btop on {name}"), window, cx),
+        self.open_terminal(target, Kind::Btop, format!("Opening btop on {name}"), window, cx);
+    }
+
+    fn open_terminal(&mut self, target: &str, kind: Kind, opening: String, window: &mut Window, cx: &mut Context<Self>) {
+        match self.terminals.open(target, kind, window, cx) {
+            Ok(()) => self.announce(opening, window, cx),
             Err(error) => self.announce(error, window, cx),
+        }
+    }
+
+    /// Close terminal tab `ix` (kills its session); closing the last one
+    /// hides the pane and gives focus back to the shell.
+    pub fn close_terminal_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let had_focus = self.terminals.has_focus(window, cx) || window.focused(cx).is_none();
+        if self.terminals.close(ix, window, cx) && had_focus {
+            self.focus_shell(window, cx);
         }
     }
 
@@ -317,6 +336,11 @@ impl AppView {
     }
 }
 
+/// Initial terminal pane height (the divider moves it).
+const TERMINAL_PANE_H: f32 = 280.;
+/// Smallest height of the content and terminal panels.
+const MIN_PANEL_H: f32 = 120.;
+
 impl Focusable for AppView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -337,6 +361,36 @@ impl Render for AppView {
         let sidebar = sidebar::render(self, window, cx);
         let toolbar = toolbar::render(self, window, cx);
         let content = self.views.render(&self.state, window, cx);
+        let pane = terminal_pane::render(&self.terminals, &self.state, cx);
+
+        let content = div()
+            .id("content")
+            .size_full()
+            .overflow_y_scrollbar()
+            // A click on the page takes focus back from a terminal, so the
+            // single-key shortcuts work again (inputs focus themselves first).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    if this.terminals.has_focus(window, cx) {
+                        this.focus_shell(window, cx);
+                    }
+                }),
+            )
+            .child(div().flex().flex_col().gap(px(12.)).pt(px(16.)).px(px(20.)).pb(px(20.)).child(content));
+        let body = match pane {
+            Some(pane) => v_resizable("main-split")
+                .with_state(&self.split)
+                .child(resizable_panel().size_range(px(MIN_PANEL_H)..Pixels::MAX).child(content))
+                .child(
+                    resizable_panel()
+                        .size(px(TERMINAL_PANE_H))
+                        .size_range(px(MIN_PANEL_H)..Pixels::MAX)
+                        .child(pane),
+                )
+                .into_any_element(),
+            None => content.into_any_element(),
+        };
 
         let root = div()
             .id("app-root")
@@ -357,24 +411,13 @@ impl Render for AppView {
                     .min_w_0()
                     .min_h_0()
                     .child(toolbar)
-                    .child(
-                        div()
-                            .id("content")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(12.))
-                                    .pt(px(16.))
-                                    .px(px(20.))
-                                    .pb(px(20.))
-                                    .child(content),
-                            ),
-                    ),
-            );
+                    .child(div().flex_1().min_h_0().child(body)),
+            )
+            .on_action(cx.listener(|this, _: &keys::CloseTerminalTab, window, cx| {
+                if let Some(ix) = this.terminals.selected_index() {
+                    this.close_terminal_tab(ix, window, cx);
+                }
+            }));
 
         on_commands!(root, cx,
             SelectHost1 => Command::SelectHost(0),

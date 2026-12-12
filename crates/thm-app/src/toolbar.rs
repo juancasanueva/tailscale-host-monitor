@@ -106,7 +106,7 @@ pub fn render(view: &AppView, _window: &mut Window, cx: &mut Context<AppView>) -
                         .icon(IconName::SquareTerminal)
                         .label("SSH")
                         .disabled(!ssh_ok)
-                        .tooltip(if ssh_ok { "SSH in Terminal (T)" } else { "SSH needs an online host" })
+                        .tooltip(if ssh_ok { "SSH in a terminal tab (T)" } else { "SSH needs an online host" })
                         .on_click(cx.listener(move |this, _, window, cx| this.open_ssh(&t2, window, cx)))
                         .into_any_element(),
                 );
@@ -117,7 +117,7 @@ pub fn render(view: &AppView, _window: &mut Window, cx: &mut Context<AppView>) -
                         .icon(IconName::ChartPie)
                         .label("btop")
                         .disabled(!btop_ok)
-                        .tooltip(if btop_ok { "btop over SSH (B)" } else { "btop needs an online Linux host" })
+                        .tooltip(if btop_ok { "btop in a terminal tab (B)" } else { "btop needs an online Linux host" })
                         .on_click(cx.listener(move |this, _, window, cx| this.open_btop(&t3, window, cx)))
                         .into_any_element(),
                 );

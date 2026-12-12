@@ -411,7 +411,7 @@ fn actions_cell(row: &FleetRow, count: usize, reorder: bool, cx: &mut Context<Ap
                 icon_button(
                     ("fleet-ssh", row.order),
                     IconName::SquareTerminal,
-                    if row.ssh_ok { "SSH in Terminal" } else { "SSH needs an online host" },
+                    if row.ssh_ok { "SSH in a terminal tab" } else { "SSH needs an online host" },
                 )
                 .disabled(!row.ssh_ok)
                 .on_click(cx.listener(move |this, _, window, cx| {
