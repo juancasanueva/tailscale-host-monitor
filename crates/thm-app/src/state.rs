@@ -656,4 +656,21 @@ mod tests {
         assert_eq!(View::Host.prev(), View::About);
         assert_eq!(View::Nodes.prev(), View::Fleet);
     }
+
+    #[test]
+    fn the_late_result_of_a_removed_in_flight_host_clears_the_slot_and_stores_nothing() {
+        let mut s = monitoring(&["alpha", "beta"]);
+        s.apply_tailnet(tailnet(vec![device("alpha", true), device("beta", true)], ""));
+        s.sweep.begin(s.fetchable_hosts());
+        s.in_flight = Some("beta".into());
+        s.config.monitored_hosts.retain(|h| h != "beta");
+        let now = Instant::now();
+        s.prune_unmonitored(now);
+        let note = s.store_snapshot("beta".into(), healthy(), now);
+        assert!(note.is_none());
+        assert_eq!(s.in_flight, None, "a removed host's result left the fetch slot busy");
+        assert!(!s.snapshots.contains_key("beta"), "a removed host's late result was stored");
+        assert!(!s.fetched_at.contains_key("beta"));
+        assert_eq!(s.sweep.targets, ["alpha"]);
+    }
 }
