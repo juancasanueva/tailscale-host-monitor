@@ -144,9 +144,9 @@ impl Emulator {
     }
 
     /// Resize the grid; the primary screen reflows.
-    pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) -> Effects {
-        let _ = self.terminal.resize(cols.max(1), rows.max(1), cell_w.max(1), cell_h.max(1));
-        self.drain()
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) -> Result<Effects> {
+        self.terminal.resize(cols.max(1), rows.max(1), cell_w.max(1), cell_h.max(1)).map_err(fault)?;
+        Ok(self.drain())
     }
 
     /// Scroll the viewport by `lines` (negative = towards older output).
@@ -162,6 +162,13 @@ impl Emulator {
     /// Bytes the program receives for a key press, under the terminal's
     /// current modes (cursor-key application mode, Kitty flags, ...).
     pub fn encode_key(&mut self, input: &KeyInput, repeat: bool) -> Vec<u8> {
+        // libghostty's legacy encoder sends Ctrl-I, Ctrl-M and Ctrl-[ as CSI-u
+        // sequences (to tell them from Tab, Enter and Escape), which shells
+        // that never asked for the kitty protocol do not understand.
+        let legacy = self.terminal.kitty_keyboard_flags().is_ok_and(|flags| flags.is_empty());
+        if let Some(byte) = legacy_ctrl_byte(input).filter(|_| legacy) {
+            return vec![byte];
+        }
         let Ok(mut event) = key::Event::new() else {
             return Vec::new();
         };
@@ -216,6 +223,21 @@ impl Emulator {
     }
 }
 
+/// The C0 byte a plain Ctrl chord sends on a classic terminal: Ctrl-A..Z
+/// are 0x01..0x1A, Ctrl-[, Ctrl-\ and Ctrl-] are ESC, FS and GS.
+fn legacy_ctrl_byte(input: &KeyInput) -> Option<u8> {
+    if input.mods != key::Mods::CTRL {
+        return None;
+    }
+    match input.unshifted? {
+        c @ 'a'..='z' => Some(c as u8 - b'a' + 1),
+        '[' => Some(0x1b),
+        '\\' => Some(0x1c),
+        ']' => Some(0x1d),
+        _ => None,
+    }
+}
+
 fn read_cell(cell: &CellIteration<'_>, col: u16, wide: bool, fg: Rgb, bg: Rgb) -> Result<Cell> {
     let mut text = String::new();
     cell.graphemes_utf8(&mut text).map_err(fault)?;
@@ -254,7 +276,7 @@ fn read_cell(cell: &CellIteration<'_>, col: u16, wide: bool, fg: Rgb, bg: Rgb) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::input::key_input;
+    use crate::terminal::input::{Route, route};
     use gpui_kit::Keystroke;
 
     const FG: Rgb = Rgb { r: 0xe8, g: 0xeb, b: 0xf1 };
@@ -308,23 +330,92 @@ mod tests {
     }
 
     #[test]
+    fn cursor_position_reports_are_answered() {
+        let mut emu = emulator();
+        assert_eq!(emu.write(b"ab\x1b[6n").reply, b"\x1b[1;3R");
+    }
+
+    #[test]
+    fn clipboard_writes_get_no_reply() {
+        let mut emu = emulator();
+        let effects = emu.write(b"\x1b]52;c;aGVsbG8=\x07");
+        assert!(effects.reply.is_empty(), "OSC 52 must stay silent, got {:?}", effects.reply);
+        assert_eq!(effects.title, None);
+    }
+
+    #[test]
     fn resize_changes_the_grid() {
         let mut emu = emulator();
-        emu.resize(40, 10, 8, 16);
+        emu.resize(40, 10, 8, 16).expect("resize");
         assert_eq!(emu.size(), (40, 10));
         assert_eq!(emu.screen().expect("screen").rows.len(), 10);
     }
 
     fn encode(emu: &mut Emulator, source: &'static str) -> Vec<u8> {
-        let input = key_input(&Keystroke::parse(source).expect("keystroke")).expect("terminal key");
+        let Route::Encode(input) = route(&Keystroke::parse(source).expect("keystroke")) else {
+            panic!("{source} is not an encoded key");
+        };
         emu.encode_key(&input, false)
+    }
+
+    /// The keystroke gpui-pre-macos 0.3.16 builds for Ctrl+`key`:
+    /// `key_char` stays `None` while Control is held (events.rs:464).
+    fn ctrl(key: &str) -> Keystroke {
+        Keystroke {
+            modifiers: gpui_kit::Modifiers { control: true, ..gpui_kit::Modifiers::default() },
+            key: key.into(),
+            key_char: None,
+        }
+    }
+
+    fn encode_keystroke(emu: &mut Emulator, keystroke: &Keystroke) -> Vec<u8> {
+        let Route::Encode(input) = route(keystroke) else {
+            panic!("{keystroke:?} is not an encoded key");
+        };
+        emu.encode_key(&input, false)
+    }
+
+    #[test]
+    fn every_ctrl_letter_sends_its_control_byte() {
+        let mut emu = emulator();
+        let mut expected: Vec<(String, u8)> = ('a'..='z').map(|c| (c.to_string(), c as u8 - b'a' + 1)).collect();
+        expected.extend([("[".to_owned(), 0x1b), ("\\".to_owned(), 0x1c), ("]".to_owned(), 0x1d)]);
+        let wrong: Vec<String> = expected
+            .iter()
+            .filter_map(|(key, byte)| {
+                let bytes = encode_keystroke(&mut emu, &ctrl(key));
+                (bytes != [*byte]).then(|| format!("ctrl-{key}: {:?}", String::from_utf8_lossy(&bytes)))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "wrong control bytes: {wrong:#?}");
+    }
+
+    #[test]
+    fn kitty_keyboard_mode_keeps_ctrl_chords_unambiguous() {
+        let mut emu = emulator();
+        // The program pushes kitty flags (disambiguate), as fish 4 does.
+        emu.write(b"\x1b[>1u");
+        assert_eq!(encode_keystroke(&mut emu, &ctrl("u")), b"\x1b[117;5u");
+        assert_eq!(encode_keystroke(&mut emu, &ctrl("i")), b"\x1b[105;5u");
+        // ... and pops them again.
+        emu.write(b"\x1b[<u");
+        assert_eq!(encode_keystroke(&mut emu, &ctrl("u")), [0x15]);
+        assert_eq!(encode_keystroke(&mut emu, &ctrl("i")), [0x09]);
+    }
+
+    #[test]
+    fn ctrl_chords_with_more_modifiers_stay_with_libghostty() {
+        let mut emu = emulator();
+        let mut ctrl_alt_u = ctrl("u");
+        ctrl_alt_u.modifiers.alt = true;
+        assert_eq!(encode_keystroke(&mut emu, &ctrl_alt_u), b"\x1b\x15");
     }
 
     #[test]
     fn keys_encode_to_terminal_input() {
         let mut emu = emulator();
-        assert_eq!(encode(&mut emu, "a"), b"a");
         assert_eq!(encode(&mut emu, "ctrl-c"), [0x03]);
+        assert_eq!(encode(&mut emu, "ctrl-a"), [0x01]);
         assert_eq!(encode(&mut emu, "escape"), [0x1b]);
         assert_eq!(encode(&mut emu, "enter"), b"\r");
         assert_eq!(encode(&mut emu, "tab"), b"\t");
@@ -335,3 +426,4 @@ mod tests {
         assert_eq!(encode(&mut emu, "up"), b"\x1bOA");
     }
 }
+

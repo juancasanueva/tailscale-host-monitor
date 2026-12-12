@@ -102,6 +102,12 @@ Set `CARGO=/path/to/cargo` if `cargo` isn't on your `PATH`.
 The release profile keeps `strip = false` because `rust-objcopy` in Rust 1.100 doesn't work
 on macOS. The bundle script strips the binary with the system `strip` instead.
 
+The first build (debug or release) downloads the official prebuilt libghostty-vt
+XCFramework (`ghostty-vt-1.0.1.xcframework.zip`) from `release.files.ghostty.org` and checks
+it against the sha256 pinned in the `ghostty-vt-sys` crate; no Zig toolchain is needed.
+To build offline, download that zip once and set `GHOSTTY_RELEASE_DIR` to the directory
+that holds it.
+
 ## Usage
 
 1. Open the app. It reads your tailnet from the local Tailscale client.
@@ -130,7 +136,8 @@ on macOS. The bundle script strips the binary with the system `strip` instead.
 
 While a text field has focus, single-letter shortcuts type into the field. `Esc` leaves the
 field. While a terminal tab has focus, every key except `⌘` shortcuts goes to the terminal.
-Click the page above it to use the single-letter shortcuts again.
+Typed text, Option characters, dead keys and input methods go through macOS text input, so
+any keyboard layout works. Click the page above it to use the single-letter shortcuts again.
 
 ## Configuration
 

@@ -81,6 +81,14 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The remote command the session runs (`None`: interactive login).
+    pub fn command(self) -> Option<&'static str> {
+        match self {
+            Kind::Ssh => None,
+            Kind::Btop => Some(BTOP_COMMAND),
+        }
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             Kind::Ssh => "ssh",
@@ -96,9 +104,34 @@ pub fn tab_label(host: &str, kind: Kind, exited: bool) -> String {
     if exited { format!("{label} (exited)") } else { label }
 }
 
+/// Where keyboard focus goes after a tab closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusAfterClose {
+    /// The newly selected tab.
+    SelectedTab,
+    /// The app shell, so single-key shortcuts work again.
+    Shell,
+    /// Focus was elsewhere (an input, say); leave it there.
+    Unchanged,
+}
+
+/// Focus hand-off when a tab closes: if focus was in the pane, or nowhere
+/// (the closed session's element is gone), it moves to the selected tab, or
+/// to the shell once the pane is empty.
+pub fn focus_after_close(pane_empty: bool, focus_was_in_pane: bool, nothing_focused: bool) -> FocusAfterClose {
+    if !(focus_was_in_pane || nothing_focused) {
+        FocusAfterClose::Unchanged
+    } else if pane_empty {
+        FocusAfterClose::Shell
+    } else {
+        FocusAfterClose::SelectedTab
+    }
+}
+
 /// One open session and its event subscription.
 struct Session {
     view: Entity<TerminalSession>,
+    kind: Kind,
     _events: Subscription,
 }
 
@@ -111,15 +144,16 @@ pub struct TerminalPane {
 impl TerminalPane {
     /// Open `ssh -t -- <target>` (or btop) as a new, selected, focused tab.
     pub fn open(&mut self, target: &str, kind: Kind, window: &mut Window, cx: &mut Context<AppView>) -> Result<(), String> {
-        let command = match kind {
-            Kind::Ssh => None,
-            Kind::Btop => Some(BTOP_COMMAND),
-        };
-        let view = TerminalSession::open(target, command, cx)?;
-        // Exit and title changes only change the tab strip.
-        let events = cx.subscribe(&view, |_, _, _: &TerminalEvent, cx| cx.notify());
-        window.focus(&view.focus_handle(cx), cx);
-        self.tabs.push(Session { view, _events: events });
+        let view = TerminalSession::open(target, kind.command(), cx)?;
+        // Tab labels show host, kind and exit, never program titles, so only
+        // an exit changes the strip.
+        let events = cx.subscribe(&view, |_, _, event: &TerminalEvent, cx| {
+            if *event == TerminalEvent::Exited {
+                cx.notify();
+            }
+        });
+        focus_session(&view, window, cx);
+        self.tabs.push(Session { view, kind, _events: events });
         cx.notify();
         Ok(())
     }
@@ -127,21 +161,31 @@ impl TerminalPane {
     /// Show tab `ix` and focus it.
     pub fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<AppView>) {
         if self.tabs.select(ix) {
-            self.focus_selected(window, cx);
+            if let Some(session) = self.tabs.selected() {
+                focus_session(&session.view, window, cx);
+            }
             cx.notify();
         }
     }
 
-    /// Close tab `ix` (kills its `ssh`). Returns whether the pane is now empty.
-    pub fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<AppView>) -> bool {
-        let was_focused = self.has_focus(window, cx);
-        if self.tabs.remove(ix).is_some() {
-            if was_focused {
-                self.focus_selected(window, cx);
-            }
-            cx.notify();
+    /// Close tab `ix`; dropping its session kills its `ssh`. Focus moves per
+    /// [`focus_after_close`]: the pane focuses the newly selected tab itself
+    /// and returns [`FocusAfterClose::Shell`] for the caller, which owns the
+    /// shell's focus handle.
+    pub fn close(&mut self, ix: usize, window: &mut Window, cx: &mut Context<AppView>) -> FocusAfterClose {
+        let focus_was_in_pane = self.has_focus(window, cx);
+        let nothing_focused = window.focused(cx).is_none();
+        if self.tabs.remove(ix).is_none() {
+            return FocusAfterClose::Unchanged;
         }
-        self.tabs.is_empty()
+        let next = focus_after_close(self.tabs.is_empty(), focus_was_in_pane, nothing_focused);
+        if next == FocusAfterClose::SelectedTab
+            && let Some(session) = self.tabs.selected()
+        {
+            focus_session(&session.view, window, cx);
+        }
+        cx.notify();
+        next
     }
 
     /// Index of the selected tab.
@@ -154,11 +198,24 @@ impl TerminalPane {
         self.tabs.iter().any(|s| s.view.focus_handle(cx).contains_focused(window, cx))
     }
 
-    fn focus_selected(&self, window: &mut Window, cx: &mut App) {
-        if let Some(session) = self.tabs.selected() {
-            window.focus(&session.view.focus_handle(cx), cx);
+}
+
+/// Focus a session now, and again right after the next frame is drawn.
+///
+/// The session's element joins the dispatch tree only in that frame (a key
+/// event before it resolves against the shell), and the second request wins
+/// over anything else that moves focus during the same input event.
+/// `on_next_frame` also wakes the frame source itself (gpui-pre
+/// `window.rs:3302-3307`), so the frame is not left waiting for other input.
+fn focus_session(view: &Entity<TerminalSession>, window: &mut Window, cx: &mut App) {
+    let handle = view.focus_handle(cx);
+    window.focus(&handle, cx);
+    let handle = handle.downgrade();
+    window.on_next_frame(move |window, cx| {
+        if let Some(handle) = handle.upgrade() {
+            window.focus(&handle, cx);
         }
-    }
+    });
 }
 
 /// The pane: a tab strip over the selected session (`None` without sessions).
@@ -166,8 +223,7 @@ pub fn render(pane: &TerminalPane, state: &AppState, cx: &mut Context<AppView>) 
     let selected = pane.tabs.selected()?.view.clone();
     let tabs = pane.tabs.iter().enumerate().map(|(ix, session)| {
         let s = session.view.read(cx);
-        let kind = if s.command().is_some() { Kind::Btop } else { Kind::Ssh };
-        let label = tab_label(&state.display_host(s.host()), kind, s.has_exited());
+        let label = tab_label(&state.display_host(s.host()), session.kind, s.has_exited());
         Tab::new().label(label).suffix(
             Button::new(("close-tab", ix))
                 .icon(IconName::Close)
@@ -261,6 +317,25 @@ mod tests {
         assert_eq!((t.selected_index(), t.selected()), (None, None));
         assert_eq!(t.push(9), 0);
         assert_eq!(t.selected(), Some(&9));
+    }
+
+    #[test]
+    fn closing_a_tab_hands_focus_on() {
+        use super::{FocusAfterClose::*, focus_after_close};
+        // (pane_empty, focus_was_in_pane, nothing_focused)
+        assert_eq!(focus_after_close(false, true, false), SelectedTab);
+        assert_eq!(focus_after_close(false, false, true), SelectedTab);
+        assert_eq!(focus_after_close(true, true, false), Shell);
+        assert_eq!(focus_after_close(true, false, true), Shell);
+        assert_eq!(focus_after_close(false, false, false), Unchanged);
+        assert_eq!(focus_after_close(true, false, false), Unchanged);
+    }
+
+    #[test]
+    fn kinds_name_their_command() {
+        assert_eq!(Kind::Ssh.command(), None);
+        assert_eq!(Kind::Btop.command(), Some(crate::system::BTOP_COMMAND));
+        assert_eq!((Kind::Ssh.word(), Kind::Btop.word()), ("ssh", "btop"));
     }
 
     #[test]
